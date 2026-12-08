@@ -39,8 +39,8 @@ function finishIntro(timeline) {
 }
 
 /**
- * The headline behaves like the floor: the first line's letters drop into place
- * like blocks, the second line is carried in from the left like a belt.
+ * The headline behaves like the board: the first line's letters drop into place,
+ * the second line is carried in from the left like tasks along a lane.
  */
 function headline(timeline, title, at) {
   splitText(title, { chars: { class: "char" } });
@@ -93,7 +93,7 @@ export function introLanding({ delay = 0 } = {}) {
 
 /**
  * Scaling controls: pods light up from the first slot, the counter rolls, and the
- * WebGL floor raises or retires worker machines to match.
+ * status board boots or retires worker columns to match.
  */
 export function landingInteractions({ getScene, reduced }) {
   const pods = () => $$("#pods .pod");

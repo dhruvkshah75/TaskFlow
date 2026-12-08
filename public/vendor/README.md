@@ -12,10 +12,9 @@ three.js r187 no longer ships minified builds, so `three.min.js` is built with e
 ```js
 // three-entry.js
 export {
-  WebGLRenderer, Scene, OrthographicCamera, Group, Mesh, InstancedMesh,
-  BoxGeometry, CylinderGeometry, PlaneGeometry, InstancedBufferAttribute,
-  ShaderMaterial, Color, Object3D, Vector2, Vector3, Quaternion,
-  Timer, MathUtils, HalfFloatType, NeutralToneMapping, REVISION,
+  WebGLRenderer, Scene, PerspectiveCamera, Group, Mesh, PlaneGeometry,
+  ShaderMaterial, DataTexture, NearestFilter, SRGBColorSpace, Color, AdditiveBlending,
+  Vector2, Vector3, Timer, MathUtils, HalfFloatType, NeutralToneMapping, REVISION,
 } from "three";
 export { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
 ```
@@ -29,3 +28,7 @@ If `js/scene.js` starts importing another three.js class, add it to the entry fi
 
 The fonts in `../assets/fonts` (Hubot Sans, Mona Sans, Martian Mono) are the Latin subsets
 from Fontsource (`@fontsource-variable/*@5.3.1`), each with its SIL Open Font License alongside.
+
+`../js/ledfont.js` holds the status board's 7 × 12 LED glyphs, rasterized from
+Departure Mono (`@fontsource/departure-mono@5.2.2`) at its native 11 px size;
+its license is `../assets/fonts/departure-mono-OFL.txt`.

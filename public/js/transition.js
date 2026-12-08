@@ -1,28 +1,62 @@
 // Page transitions between the landing page and the architecture page.
 //
-// Leaving: floor tiles flip up across the screen in a wave that starts where the
-// reader clicked (orange at the wavefront, like the logo), while the WebGL camera
-// rises into a shared overhead "transit" framing. Arriving: the page starts under
-// the same tiles with its camera in that framing; the tiles flip away from the
-// centre while the camera settles into the page's own view. A flag in
+// The screen behaves like the status board. Leaving: LEDs switch on across the
+// screen in a wave that starts where the reader clicked, orange at the wavefront
+// and settling to dark, while the WebGL camera moves up to the board until it
+// fills the view. Arriving: the page starts under the same dark LEDs with its
+// camera at the board; the LEDs switch off from the centre outwards while the
+// camera pulls back and the board loads the page's program. A flag in
 // sessionStorage (read by the inline script in each page's <head>) links the two.
 
-import { animate, stagger, utils } from "../vendor/anime.esm.min.js";
+import { animate } from "../vendor/anime.esm.min.js";
 
 const PAGES = new Set(["index.html", "architecture.html"]);
 const pageName = (pathname) => pathname.split("/").pop() || "index.html";
-const EMBER = "#f88008";
-const EMBER_DIM = "#3a1d06";
-const FLOOR = "#07080a";
 
-function buildTiles(curtain) {
-  const size = window.innerWidth < 760 ? 76 : 112;
-  const cols = Math.ceil(window.innerWidth / size);
-  const rows = Math.ceil(window.innerHeight / size);
-  curtain.style.gridTemplateColumns = `repeat(${cols}, 1fr)`;
-  curtain.style.gridTemplateRows = `repeat(${rows}, 1fr)`;
-  curtain.replaceChildren(...Array.from({ length: cols * rows }, () => document.createElement("i")));
-  return { cols, rows, tiles: [...curtain.children] };
+const HOT = [255, 122, 26];
+const WARM = [255, 236, 214];
+const UNLIT = [26, 25, 23];
+const FLOOR = "#050505";
+
+/** An LED grid painted on the curtain canvas. */
+function createBoard(canvas) {
+  const ratio = Math.min(window.devicePixelRatio || 1, 2);
+  const width = window.innerWidth;
+  const height = window.innerHeight;
+  canvas.width = Math.round(width * ratio);
+  canvas.height = Math.round(height * ratio);
+  const context = canvas.getContext("2d");
+  context.setTransform(ratio, 0, 0, ratio, 0, 0);
+  const size = width < 760 ? 16 : 20;
+  const cols = Math.ceil(width / size);
+  const rows = Math.ceil(height / size);
+  const radius = size * 0.34;
+
+  const mix = (a, b, t) => `rgb(${Math.round(a[0] + (b[0] - a[0]) * t)},${Math.round(a[1] + (b[1] - a[1]) * t)},${Math.round(a[2] + (b[2] - a[2]) * t)})`;
+
+  /**
+   * @param {(col: number, row: number) => number} stateAt  -1 hidden, 0..1 just lit → settled
+   * @param {number[]} glowColor colour of a freshly lit LED
+   */
+  function paint(stateAt, glowColor = HOT) {
+    context.clearRect(0, 0, width, height);
+    for (let row = 0; row < rows; row++) {
+      for (let col = 0; col < cols; col++) {
+        const state = stateAt(col, row);
+        if (state < 0) continue;
+        const x = col * size;
+        const y = row * size;
+        context.fillStyle = FLOOR;
+        context.fillRect(x, y, size, size);
+        context.fillStyle = state < 1 ? mix(glowColor, UNLIT, state) : `rgb(${UNLIT.join(",")})`;
+        context.beginPath();
+        context.arc(x + size / 2, y + size / 2, radius, 0, Math.PI * 2);
+        context.fill();
+      }
+    }
+  }
+  const clear = () => context.clearRect(0, 0, width, height);
+  return { cols, rows, size, paint, clear };
 }
 
 /**
@@ -31,27 +65,37 @@ function buildTiles(curtain) {
  */
 export function arrive({ ready, onReveal }) {
   const root = document.documentElement;
-  const curtain = document.querySelector(".curtain");
-  if (!curtain) {
+  const canvas = document.querySelector(".curtain");
+  if (!canvas) {
     root.classList.remove("arriving");
     onReveal();
     return;
   }
-  const { cols, rows, tiles } = buildTiles(curtain);
-  utils.set(tiles, { opacity: 1 });
-  curtain.style.background = "transparent";
+  const board = createBoard(canvas);
+  board.paint(() => 1);
+  canvas.style.background = "transparent";
 
+  const cx = board.cols / 2;
+  const cy = board.rows / 2;
+  const reach = Math.hypot(cx, cy) + 4;
   const timeout = new Promise((resolve) => setTimeout(resolve, 900));
   Promise.race([ready, timeout]).then(() => {
     onReveal();
-    animate(tiles, {
-      rotateX: { from: 0, to: 90, duration: 640, ease: "inQuad" },
-      opacity: { from: 1, to: 0, duration: 260, delay: 380 },
-      backgroundColor: { from: FLOOR, to: EMBER_DIM, duration: 640, ease: "inQuad" },
-      delay: stagger(22, { grid: [cols, rows], from: "center" }),
+    const wave = { front: 0 };
+    animate(wave, {
+      front: reach,
+      duration: 900,
+      ease: "inQuad",
+      // LEDs flare warm white as the front passes, then switch off.
+      onUpdate: () =>
+        board.paint((col, row) => {
+          const behind = wave.front - Math.hypot(col - cx, row - cy);
+          if (behind > 2.5) return -1;
+          return behind > 0 ? 1 - behind / 2.5 : 1;
+        }, WARM),
     }).then(() => {
-      curtain.replaceChildren();
-      curtain.style.background = "";
+      board.clear();
+      canvas.style.background = "";
       root.classList.remove("arriving");
     });
   });
@@ -63,7 +107,7 @@ export function arrive({ ready, onReveal }) {
  */
 export function initTransitions({ page, getScene, onRestore }) {
   const root = document.documentElement;
-  const curtain = document.querySelector(".curtain");
+  const canvas = document.querySelector(".curtain");
   let leaving = null;
   let pointer = { x: window.innerWidth / 2, y: window.innerHeight / 2 };
 
@@ -84,7 +128,7 @@ export function initTransitions({ page, getScene, onRestore }) {
     if (!PAGES.has(target) || target === pageName(location.pathname)) return;
 
     event.preventDefault();
-    if (leaving || !curtain) return;
+    if (leaving || !canvas) return;
     // Keyboard activation has no pointer position: start the wave from the link itself.
     const from = event.detail === 0 ? centerOf(link) : pointer;
     leave(url.href, from);
@@ -103,30 +147,41 @@ export function initTransitions({ page, getScene, onRestore }) {
     }
     root.classList.add("is-leaving");
 
-    const { cols, rows, tiles } = buildTiles(curtain);
-    const col = Math.min(cols - 1, Math.max(0, Math.floor((from.x / window.innerWidth) * cols)));
-    const row = Math.min(rows - 1, Math.max(0, Math.floor((from.y / window.innerHeight) * rows)));
-
     const scene = getScene();
     scene?.setLevel(1, 500);
-    scene?.goTo("transit", 1000, "inOutCubic");
+    scene?.goTo("transit", 900, "inCubic");
 
-    // Each tile flashes ember as it lands, so only the travelling wavefront is orange.
-    leaving = animate(tiles, {
-      rotateX: { from: -90, to: 0, duration: 560, ease: "outQuad" },
-      opacity: { from: 0, to: 1, duration: 140 },
-      backgroundColor: { from: EMBER, to: FLOOR, duration: 300, delay: 120, ease: "outQuad" },
-      delay: stagger(24, { grid: [cols, rows], from: row * cols + col }),
+    const board = createBoard(canvas);
+    const ox = from.x / board.size;
+    const oy = from.y / board.size;
+    const reach = Math.max(
+      Math.hypot(ox, oy),
+      Math.hypot(board.cols - ox, oy),
+      Math.hypot(ox, board.rows - oy),
+      Math.hypot(board.cols - ox, board.rows - oy),
+    ) + 4;
+    const wave = { front: 0 };
+    leaving = animate(wave, {
+      front: reach,
+      duration: 760,
+      ease: "inQuad",
+      // Orange at the wavefront, settling to unlit LEDs behind it.
+      onUpdate: () =>
+        board.paint((col, row) => {
+          const behind = wave.front - Math.hypot(col + 0.5 - ox, row + 0.5 - oy);
+          if (behind < 0) return -1;
+          return Math.min(1, behind / 4);
+        }),
     });
     leaving.then(() => location.assign(href));
   }
 
-  // Coming back through the back/forward cache restores the page under the tiles.
+  // Coming back through the back/forward cache restores the page under the curtain.
   window.addEventListener("pageshow", (event) => {
     if (!event.persisted || !leaving) return;
     leaving.pause();
     leaving = null;
-    curtain.replaceChildren();
+    canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height);
     root.classList.remove("is-leaving");
     onRestore();
   });

@@ -1,5 +1,5 @@
 // Entry point for both pages. Loads after site.js / architecture.js, which keep
-// owning the page's behaviour; this module only adds the WebGL floor and motion.
+// owning the page's behaviour; this module only adds the WebGL status board and motion.
 
 import { initTransitions, arrive } from "./transition.js";
 import {
@@ -25,7 +25,7 @@ try {
   /* storage unavailable */
 }
 
-/* ---------- Which framing of the floor each section asks for ---------- */
+/* ---------- Which framing of the board each section asks for ---------- */
 
 const sections = [...document.querySelectorAll("[data-scene-view]")];
 const fallback = { view: "calm", level: 0.12 };
@@ -45,13 +45,13 @@ function sectionHere() {
   return fallback;
 }
 
-/** Workers shown on the floor follow the pressed scaling button while its section is on screen. */
+/** Worker columns on the board follow the pressed scaling button while its section is on screen. */
 function pressedWorkers() {
   const pressed = document.querySelector('.scale-button[aria-pressed="true"]');
   return pressed ? Number(pressed.dataset.workers) : 2;
 }
 
-/* ---------- WebGL floor ---------- */
+/* ---------- WebGL status board ---------- */
 
 let scene = null;
 const getScene = () => scene;
@@ -72,7 +72,7 @@ function sync({ force = false, duration = 1600, ease = "inOutCubic" } = {}) {
 const sceneReady = (async () => {
   const canvas = document.querySelector(".scene");
   if (!canvas) return;
-  // Let the page paint first unless a transition is waiting on the floor.
+  // Let the page paint first unless a transition is waiting on the board.
   if (!arriving) await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 60)));
   try {
     const { createScene } = await import("./scene.js");
@@ -81,7 +81,6 @@ const sceneReady = (async () => {
       view: arriving ? "transit" : here.view,
       level: arriving ? 1 : here.level,
       still: reduced,
-      tags: document.querySelector(".floor-tags"),
     });
     if (!arriving) {
       last = here;
@@ -89,7 +88,7 @@ const sceneReady = (async () => {
     }
   } catch (error) {
     root.classList.add("no-webgl");
-    console.warn("TaskFlow: WebGL floor unavailable, using the static background.", error);
+    console.warn("TaskFlow: WebGL status board unavailable, using the static background.", error);
   }
 })();
 

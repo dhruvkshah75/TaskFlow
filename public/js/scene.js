@@ -1,31 +1,32 @@
-// The TaskFlow floor: an isometric, working model of the system.
+// The TaskFlow status board: a curved LED dot-matrix wall in a dark room,
+// reflected in a glossy floor, showing the system at work.
 //
-//   client dock ─▶ API gate ─▶ dispatcher ─┬─▶ express belt (high priority, raised) ─┐
-//                                           └─▶ standard belt (low priority) ─────────┤
-//                                                                                     ▼
-//                               PostgreSQL archive ◀── completed tasks ◀── worker machines (2–20)
+//   QUEUED 012                                        WORKERS 04/20
+//   ·······································································
+//                         ┌──┐  ▬ ▬ ▬ ▬ ▬ ▬  urgent lane  ▬ ▬ ▸ ║║║║║║║║║║║║║║║║║║║║   ◯
+//   ▬ ▬ ▬ ▬ ▬  submit ▸   │  │                                   ║ 20 worker columns ║   ◯ PostgreSQL
+//                         └──┘  ▭ ▭ ▭ ▭ ▭ ▭  standard lane ▭ ▭ ▸ ║║║║║║║║║║║║║║║║║║║║   ◯
 //
-// Task cubes ride the belts and queue up when every worker is busy. Workers take
-// the express queue first. In "auto" mode the load comes in bursts and a KEDA-like
-// rule raises or retires machines from the queue depth; the landing page's scaling
-// controls switch to a fixed worker count. All geometry is drawn with one flat
-// "isometric" shader that lights faces like the TaskFlow logo: bright tops, warm
-// front faces, deeper side faces.
+// A small simulation drives it: tasks arrive in bursts, one in eight is
+// urgent and takes the orange lane, workers claim urgent work first, and a
+// KEDA-like rule boots or retires worker columns from the queue depth. The
+// landing page's scaling controls switch to a fixed worker count.
+//
+// Every page section asks for a camera framing; framings also pick a
+// "program" for the board (the flow above, your handler code, the logo), and
+// changing program sweeps across the LEDs like a real board reloading.
 
 import {
   WebGLRenderer,
   Scene,
-  OrthographicCamera,
-  Group,
+  PerspectiveCamera,
   Mesh,
-  InstancedMesh,
-  BoxGeometry,
-  CylinderGeometry,
   PlaneGeometry,
-  InstancedBufferAttribute,
   ShaderMaterial,
+  DataTexture,
+  NearestFilter,
+  SRGBColorSpace,
   Color,
-  Object3D,
   Vector2,
   Vector3,
   Timer,
@@ -33,211 +34,177 @@ import {
   HalfFloatType,
   NeutralToneMapping,
   UnrealBloomPass,
+  AdditiveBlending,
 } from "../vendor/three.min.js";
 import { animate } from "../vendor/anime.esm.min.js";
+import { GLYPHS, GLYPH_WIDTH, GLYPH_HEIGHT } from "./ledfont.js";
 
-const COLORS = {
-  bg: 0x07080a,
-  line: 0xaab0bd,
-  body: 0x353a45,
-  bodyDark: 0x1d2026,
-  belt: 0x101216,
-  ember: 0xf88008, // logo top face
-  ice: 0xcfe0ff,
-  paper: 0xf2f1ec,
-};
+/* ------------------------------------------------------------------ board */
 
-/* Camera framings: target, azimuth/elevation in degrees, visible height in world
-   units, and where the target sits on screen (shift, as a fraction of the view). */
+const COLS = 256;
+const ROWS = 96;
+const PITCH = 0.1;
+const BOARD_W = COLS * PITCH;
+const BOARD_H = ROWS * PITCH;
+const LIFT = 0.7; // gap between the floor and the bottom of the board
+const CENTER_Y = LIFT + BOARD_H / 2;
+const RADIUS = 34; // gentle curve, edges toward the viewer
+
+const BG = 0x050505;
+const ORANGE = [1, 0.48, 0.1];
+const WHITE = [0.96, 0.93, 0.87];
+const AMBER_DIM = [0.55, 0.26, 0.06];
+
+/* Camera framings. `program` is what the board shows from that framing. */
 export const VIEWS = {
-  hero: { x: 0.2, y: 0, z: 0, az: 28, el: 30, height: 19.5, shiftX: 0.04, shiftY: 0.13 },
-  heroNarrow: { x: 0.6, y: 0, z: 0, az: 78, el: 58, height: 34, shiftX: 0, shiftY: 0.27 },
-  workers: { x: 6.5, y: 0.5, z: 0, az: 40, el: 33, height: 9.5, shiftX: 0.2, shiftY: 0.02 },
-  workersNarrow: { x: 6.5, y: 0.5, z: 0, az: 62, el: 46, height: 12, shiftX: 0, shiftY: -0.24 },
-  calm: { x: 0, y: 0, z: 0, az: 20, el: 44, height: 22, shiftX: 0.1, shiftY: 0 },
-  calmNarrow: { x: 0, y: 0, z: 0, az: 80, el: 60, height: 30, shiftX: 0, shiftY: 0 },
-  closing: { x: 0.5, y: 0, z: 0, az: 12, el: 56, height: 23, shiftX: 0.12, shiftY: 0.1 },
-  closingNarrow: { x: 0.5, y: 0, z: 0, az: 84, el: 62, height: 30, shiftX: 0, shiftY: 0.05 },
-  blueprint: { x: 0, y: 0, z: 0, az: 0, el: 88, height: 17, shiftX: 0.2, shiftY: -0.02 },
-  blueprintNarrow: { x: 0.6, y: 0, z: 0, az: 90, el: 88, height: 40, shiftX: 0, shiftY: 0.3 },
-  transit: { x: 0, y: 0, z: 0, az: 10, el: 70, height: 34, shiftX: 0, shiftY: 0 },
-  transitNarrow: { x: 0, y: 0, z: 0, az: 84, el: 72, height: 40, shiftX: 0, shiftY: 0 },
-};
-
-/* ------------------------------------------------------------------ layout */
-
-const Y_BELT = 0.26;
-const Y_DECK = 1.32;
-const CUBE = 0.34;
-const HALF = CUBE / 2;
-const GATE_X = -7.6;
-const DB = new Vector3(12.3, 0, 0);
-const DB_TOP = new Vector3(12.3, 1.62, 0);
-const MACHINE_H = 0.95;
-
-const SLOTS = (() => {
-  const order = [2, 1, 3, 0, 4];
-  const slots = [];
-  for (let c = 0; c < 4; c++)
-    for (const r of order) slots.push(new Vector3(4.65 + c * 1.25, 0, -2.5 + r * 1.25));
-  return slots;
-})();
-
-const ANCHORS = {
-  submit: new Vector3(-12.4, 1.75, 0),
-  queue: new Vector3(-3.6, 1.85, -0.3),
-  execute: new Vector3(6.5, 1.55, -2.9),
-  persist: new Vector3(12.3, 1.95, 0),
+  hero: { program: "code", pos: [-12.5, 2.6, 30], target: [1.6, 4.5, 0], fov: 36 },
+  heroNarrow: { program: "code", pos: [-6.2, 5.6, 25], target: [-6.2, 5.6, 0], fov: 60, lift: 0.25 },
+  workers: { program: "flow", pos: [-6.5, 2.8, 17.5], target: [1.9, 5.2, 0], fov: 38 },
+  workersNarrow: { program: "flow", pos: [6.4, 5.6, 22], target: [6.4, 5.6, 0], fov: 60, lift: 0.27 },
+  calm: { program: "flow", pos: [-6, 3, 34], target: [0.5, 3.5, 0], fov: 34 },
+  calmNarrow: { program: "flow", pos: [0, 5.6, 40], target: [0, 5.6, 0], fov: 60, lift: 0.2 },
+  closing: { program: "logo", pos: [0, 3, 30], target: [0, 4.1, 0], fov: 34 },
+  closingNarrow: { program: "logo", pos: [0, 5.6, 46], target: [0, 5.6, 0], fov: 60, lift: 0.24 },
+  blueprint: { program: "flow", pos: [10.5, 2.6, 30], target: [-1.3, 4.5, 0], fov: 36 },
+  blueprintNarrow: { program: "flow", pos: [4.4, 5.6, 26], target: [4.4, 5.6, 0], fov: 60, lift: 0.27 },
+  transit: { program: "blank", pos: [0, CENTER_Y, 5], target: [0, CENTER_Y, 0], fov: 72 },
 };
 
 /* ----------------------------------------------------------------- shaders */
 
-const ISO_VERTEX = /* glsl */ `
-  uniform vec3 uColor;
-  uniform float uGlow;
-  #ifdef INSTANCED_GLOW
-    attribute float aGlow;
-  #endif
-  varying vec3 vNormalW;
-  varying vec3 vPosW;
-  varying vec3 vColor;
-  varying float vGlow;
-
-  void main() {
-    mat4 world = modelMatrix;
-    #ifdef USE_INSTANCING
-      world = modelMatrix * instanceMatrix;
-    #endif
-    vec4 position4 = world * vec4(position, 1.0);
-    vPosW = position4.xyz;
-    vNormalW = normalize(mat3(world) * normal);
-    vColor = uColor;
-    #ifdef USE_INSTANCING_COLOR
-      vColor = instanceColor;
-    #endif
-    vGlow = uGlow;
-    #ifdef INSTANCED_GLOW
-      vGlow = aGlow;
-    #endif
-    gl_Position = projectionMatrix * viewMatrix * position4;
-  }
-`;
-
-const SHARED_FRAGMENT = /* glsl */ `
-  uniform float uLevel;
-  uniform vec3 uBg;
-  uniform vec2 uFade;
-
-  // Dim in perceptual terms: squaring the level keeps a "10%" floor from glowing
-  // once the output is sRGB-encoded.
-  vec3 finish(vec3 color, vec3 worldPosition, float floorLevel) {
-    float fade = 1.0 - smoothstep(uFade.x, uFade.y, length(worldPosition.xz));
-    return mix(uBg, color, floorLevel * fade);
-  }
-  vec3 finish(vec3 color, vec3 worldPosition) {
-    return finish(color, worldPosition, uLevel * uLevel);
-  }
-`;
-
-const ISO_FRAGMENT = /* glsl */ `
-  uniform float uWarm;
-  uniform vec3 uFront;
-  uniform vec3 uSide;
-  varying vec3 vNormalW;
-  varying vec3 vPosW;
-  varying vec3 vColor;
-  varying float vGlow;
-  ${SHARED_FRAGMENT}
-
-  void main() {
-    vec3 n = normalize(vNormalW);
-    // Logo lighting: bright tops, a warm front face, a deeper side face.
-    float shade = 0.4 + 0.6 * max(n.y, 0.0) + 0.5 * max(dot(n, uFront), 0.0) + 0.3 * max(dot(n, uSide), 0.0);
-    shade = min(shade, 1.0);
-    vec3 warmShadow = mix(vec3(1.0), vec3(1.0, 0.62, 0.66), uWarm);
-    vec3 color = vColor * shade * mix(warmShadow, vec3(1.0), shade);
-    color += vColor * vGlow * smoothstep(0.3, 0.8, uLevel); // lights go out when the floor is dimmed
-    gl_FragColor = vec4(finish(color, vPosW), 1.0);
-    #include <tonemapping_fragment>
-    #include <colorspace_fragment>
-  }
-`;
-
-const PLANE_VERTEX = /* glsl */ `
+const BOARD_VERTEX = /* glsl */ `
+  uniform float uRadius;
   varying vec2 vUv;
-  varying vec3 vPosW;
+  varying vec3 vWorld;
   void main() {
     vUv = uv;
-    vec4 position4 = modelMatrix * vec4(position, 1.0);
-    vPosW = position4.xyz;
-    gl_Position = projectionMatrix * viewMatrix * position4;
+    vec3 p = position;
+    float a = p.x / uRadius;
+    p.z += uRadius * (1.0 - cos(a));
+    p.x = uRadius * sin(a);
+    vec4 world = modelMatrix * vec4(p, 1.0);
+    vWorld = world.xyz;
+    gl_Position = projectionMatrix * viewMatrix * world;
   }
 `;
 
-// The floor is invisible except for a fine grid and the dashed cluster boundary.
+const BOARD_FRAGMENT = /* glsl */ `
+  uniform sampler2D uBoard;
+  uniform vec2 uGrid;
+  uniform float uLevel;
+  uniform float uMirror;
+  varying vec2 vUv;
+  varying vec3 vWorld;
+
+  void main() {
+    vec2 g = vUv * uGrid;
+    vec2 cell = floor(g);
+    vec2 f = fract(g) - 0.5;
+    vec3 led = texture(uBoard, (cell + 0.5) / uGrid).rgb;
+
+    // Round LEDs; far away, where a dot is smaller than a pixel, they average out.
+    float px = max(fwidth(g.x), fwidth(g.y));
+    float d = length(f);
+    float dotMask = 1.0 - smoothstep(0.34 - px * 0.7, 0.34 + px * 0.7, d);
+    float flatten = smoothstep(0.4, 1.0, px);
+    float coverage = mix(dotMask, 0.4, flatten);
+    float halo = exp(-d * d * 9.0) * (1.0 - flatten);
+
+    float level = uLevel * uLevel;
+    vec3 lens = vec3(0.018, 0.017, 0.016);
+    vec3 color = vec3(0.004) * (1.0 - coverage)
+      + coverage * (lens + led * 2.6 * level)
+      + led * halo * 0.35 * level;
+
+    if (uMirror > 0.5) {
+      // Reflection in the floor: strongest at the seam, gone a little way down.
+      color *= 0.2 * pow(1.0 - vUv.y, 4.0);
+    }
+    gl_FragColor = vec4(color, 1.0);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }
+`;
+
+const FLOOR_VERTEX = /* glsl */ `
+  varying vec3 vWorld;
+  void main() {
+    vec4 world = modelMatrix * vec4(position, 1.0);
+    vWorld = world.xyz;
+    gl_Position = projectionMatrix * viewMatrix * world;
+  }
+`;
+
+// The floor picks up the board's light: a warm spill that falls off with distance.
 const FLOOR_FRAGMENT = /* glsl */ `
-  uniform vec3 uLine;
-  varying vec2 vUv;
-  varying vec3 vPosW;
-  ${SHARED_FRAGMENT}
-
-  float gridLine(vec2 p, float cell) {
-    vec2 coord = p / cell;
-    vec2 g = abs(fract(coord - 0.5) - 0.5) / fwidth(coord);
-    return 1.0 - min(min(g.x, g.y), 1.0);
-  }
-
-  float roundedBox(vec2 p, vec2 halfSize, float radius) {
-    vec2 q = abs(p) - halfSize + radius;
-    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
-  }
-
+  uniform vec3 uSpill;
+  uniform float uLevel;
+  uniform float uHalfWidth;
+  varying vec3 vWorld;
   void main() {
-    vec2 p = vPosW.xz;
-    float minor = gridLine(p, 1.0) * 0.05;
-    float major = gridLine(p, 4.0) * 0.08;
-    vec3 color = uBg + uLine * max(minor, major);
-
-    // Cluster boundary ("namespace: taskflow"), dashed like the system map.
-    float d = abs(roundedBox(p - vec2(2.6, 0.0), vec2(11.4, 4.0), 1.2));
-    float edge = 1.0 - smoothstep(0.0, fwidth(d) * 1.5 + 0.015, d - 0.03);
-    vec2 q = abs(p - vec2(2.6, 0.0));
-    float along = q.x > 11.4 - 1.2 ? p.y : p.x;
-    float dash = step(0.45, fract(along * 1.4));
-    color += uLine * edge * dash * 0.22;
-
-    // The grid stays faintly visible behind reading sections.
-    gl_FragColor = vec4(finish(color, vPosW, max(uLevel, 0.45)), 1.0);
+    float across = 1.0 - smoothstep(uHalfWidth * 0.6, uHalfWidth * 1.25, abs(vWorld.x));
+    float out_ = exp(-max(vWorld.z, 0.0) * 0.22);
+    float spill = across * out_ * step(-0.5, vWorld.z);
+    vec3 color = uSpill * spill * 0.55 * uLevel * uLevel;
+    gl_FragColor = vec4(color, 1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
   }
 `;
 
-// Belt surfaces: chevrons that move with the tasks riding on them.
-const BELT_FRAGMENT = /* glsl */ `
-  uniform float uTime;
-  uniform float uSpeed;
-  uniform float uLength;
-  uniform vec3 uBase;
-  uniform vec3 uStripe;
-  uniform float uStripeStrength;
-  varying vec2 vUv;
-  varying vec3 vPosW;
-  ${SHARED_FRAGMENT}
+/* ----------------------------------------------------------------- drawing */
 
-  void main() {
-    float x = vUv.x * uLength - uTime * uSpeed;
-    float c = fract(x / 0.55 + abs(vUv.y - 0.5) * 0.9);
-    float band = smoothstep(0.0, 0.08, c) * (1.0 - smoothstep(0.2, 0.3, c));
-    vec3 color = mix(uBase, uStripe, band * uStripeStrength);
-    color *= 0.7 + 0.3 * smoothstep(0.0, 0.14, min(vUv.y, 1.0 - vUv.y));
-    gl_FragColor = vec4(finish(color, vPosW), 1.0);
-    #include <tonemapping_fragment>
-    #include <colorspace_fragment>
+class Frame {
+  constructor() {
+    this.rgb = new Float32Array(COLS * ROWS * 3);
   }
-`;
-
-/* ------------------------------------------------------------------ helpers */
+  clear() {
+    this.rgb.fill(0);
+  }
+  /** LEDs don't add up past full brightness: keep the brighter of the two. */
+  dot(x, y, color, a = 1) {
+    x = Math.round(x);
+    y = Math.round(y);
+    if (x < 0 || y < 0 || x >= COLS || y >= ROWS || a <= 0) return;
+    const i = (y * COLS + x) * 3;
+    const rgb = this.rgb;
+    rgb[i] = Math.max(rgb[i], color[0] * a);
+    rgb[i + 1] = Math.max(rgb[i + 1], color[1] * a);
+    rgb[i + 2] = Math.max(rgb[i + 2], color[2] * a);
+  }
+  rect(x, y, w, h, color, a = 1) {
+    for (let yy = 0; yy < h; yy++) for (let xx = 0; xx < w; xx++) this.dot(x + xx, y + yy, color, a);
+  }
+  outline(x, y, w, h, color, a = 1) {
+    for (let xx = 0; xx < w; xx++) {
+      this.dot(x + xx, y, color, a);
+      this.dot(x + xx, y + h - 1, color, a);
+    }
+    for (let yy = 1; yy < h - 1; yy++) {
+      this.dot(x, y + yy, color, a);
+      this.dot(x + w - 1, y + yy, color, a);
+    }
+  }
+  text(x, y, string, color, a = 1, scale = 1, colorAt = null) {
+    let cursor = x;
+    [...string].forEach((ch, index) => {
+      const rows = GLYPHS[ch] ?? GLYPHS["?"];
+      const tint = colorAt ? colorAt(index) : color;
+      for (let r = 0; r < GLYPH_HEIGHT; r++) {
+        const bits = rows[r];
+        if (!bits) continue;
+        for (let c = 0; c < GLYPH_WIDTH; c++) {
+          if (bits & (1 << (GLYPH_WIDTH - 1 - c))) {
+            if (scale === 1) this.dot(cursor + c, y + r, tint, a);
+            else this.rect(cursor + c * scale, y + r * scale, scale - (scale > 2 ? 1 : 0), scale - (scale > 2 ? 1 : 0), tint, a);
+          }
+        }
+      }
+      cursor += GLYPH_WIDTH * scale;
+    });
+  }
+}
+const textWidth = (string, scale = 1) => [...string].length * GLYPH_WIDTH * scale;
 
 function seededRandom(seed) {
   let value = seed >>> 0;
@@ -250,30 +217,374 @@ function seededRandom(seed) {
   };
 }
 
-class Path {
-  constructor(points) {
-    this.points = points.map((p) => new Vector3(...p));
-    this.lengths = [0];
-    for (let i = 1; i < this.points.length; i++)
-      this.lengths.push(this.lengths[i - 1] + this.points[i].distanceTo(this.points[i - 1]));
-    this.length = this.lengths[this.lengths.length - 1];
+/* --------------------------------------------------------------- simulation */
+
+const LANE = { intake: 66, express: 51, standard: 81 };
+const X = { intakeEnd: 41, dispatcher: 43, laneStart: 54, head: 126, bank: 134, db: 240 };
+const COLUMN = { top: 44, bottom: 91 };
+const HISTORY = 124; // queue-depth samples shown in the top band, one every quarter second
+const columnX = (i) => X.bank + i * 5;
+
+function createSimulation(random) {
+  const sim = {
+    mode: "auto",
+    manual: 2,
+    clock: 0,
+    debt: 0,
+    spawned: 0,
+    completed: 0,
+    nextPoll: 1,
+    idleSince: 0,
+    tasks: [],
+    lanes: { express: [], standard: [] },
+    backlog: [],
+    workers: Array.from({ length: 20 }, (_, i) => ({ i, active: i < 2, boot: i < 2 ? 1 : 0, task: null, flash: 0, retiring: false })),
+    dbFlash: 0,
+    history: [],
+    nextSample: 0,
+  };
+
+  const rate = () => {
+    if (sim.mode === "manual") return { 2: 0.7, 10: 3.6, 20: 6.4 }[sim.manual] ?? 2;
+    return (sim.clock + 10) % 16 < 5 ? 4.6 : 0.8; // a burst, then a quiet stretch
+  };
+
+  function setCount(count) {
+    sim.workers.forEach((worker) => {
+      const wanted = worker.i < count;
+      if (wanted && (!worker.active || worker.retiring)) {
+        worker.active = true;
+        worker.retiring = false;
+        animate(worker, { boot: 1, duration: 700, delay: (worker.i % 10) * 40, ease: "outQuad", composition: "replace" });
+      } else if (!wanted && worker.active && !worker.retiring) {
+        worker.retiring = true;
+        if (!worker.task) retire(worker);
+      }
+    });
   }
-  at(distance, out) {
-    const d = MathUtils.clamp(distance, 0, this.length);
-    let i = 1;
-    while (i < this.lengths.length - 1 && this.lengths[i] < d) i++;
-    const span = this.lengths[i] - this.lengths[i - 1] || 1;
-    return out.lerpVectors(this.points[i - 1], this.points[i], (d - this.lengths[i - 1]) / span);
+  function retire(worker) {
+    worker.active = false;
+    worker.retiring = false;
+    animate(worker, { boot: 0, duration: 500, ease: "inQuad", composition: "replace" });
   }
+
+  const waiting = () => sim.lanes.express.length + sim.lanes.standard.length + sim.backlog.length;
+  const activeCount = () => sim.workers.filter((w) => w.active && !w.retiring).length;
+
+  function poll() {
+    if (sim.mode === "manual") return setCount(sim.manual);
+    const queued = waiting();
+    const current = activeCount();
+    const target = MathUtils.clamp(Math.ceil(queued / 1.8) + 2, 2, 20);
+    if (queued === 0) sim.idleSince ||= sim.clock;
+    else sim.idleSince = 0;
+    if (target > current) setCount(target);
+    else if (sim.idleSince && sim.clock - sim.idleSince > 4 && current > 2) setCount(Math.max(2, current - 3));
+  }
+
+  function step(dt) {
+    sim.clock += dt;
+    sim.debt = Math.min(sim.debt + rate() * dt, 3);
+    const last = sim.tasks[sim.tasks.length - 1];
+    if (sim.debt >= 1 && (!last || last.phase !== "intake" || last.x > 5)) {
+      sim.debt -= 1;
+      sim.tasks.push({ high: sim.spawned++ % 8 === 0, phase: "intake", x: -3, y: LANE.intake, t: 0 });
+    }
+    if (sim.clock >= sim.nextPoll) {
+      sim.nextPoll += 2;
+      poll();
+    }
+    if (sim.clock >= sim.nextSample) {
+      sim.nextSample += 0.25;
+      sim.history.push({ depth: waiting(), urgent: sim.lanes.express.length, workers: activeCount() });
+      if (sim.history.length > HISTORY) sim.history.shift();
+    }
+
+    for (const task of sim.tasks) {
+      switch (task.phase) {
+        case "intake":
+          task.x += 34 * dt;
+          if (task.x >= X.intakeEnd) {
+            task.phase = "sort";
+            sim.backlog.push(task);
+          }
+          break;
+        case "lane": {
+          const lane = task.high ? sim.lanes.express : sim.lanes.standard;
+          const stop = X.head - lane.indexOf(task) * 6;
+          task.x = Math.min(task.x + 30 * dt, stop);
+          break;
+        }
+        case "hop": {
+          task.t = Math.min(1, task.t + dt / 0.32);
+          const e = task.t * (2 - task.t);
+          task.x = MathUtils.lerp(task.fromX, task.toX, e);
+          task.y = MathUtils.lerp(task.fromY, task.toY, e);
+          if (task.t >= 1) {
+            task.phase = "work";
+            task.t = 0;
+            task.duration = 1.1 + random() * 0.9;
+          }
+          break;
+        }
+        case "work": {
+          task.t += dt;
+          const worker = sim.workers[task.worker];
+          if (task.t >= task.duration) {
+            task.phase = "persist";
+            task.t = 0;
+            task.fromX = columnX(worker.i) + 1;
+            task.fromY = COLUMN.top - 3;
+            worker.task = null;
+            worker.flash = 1;
+            if (worker.retiring) retire(worker);
+          }
+          break;
+        }
+        case "persist": {
+          task.t = Math.min(1, task.t + dt / 0.55);
+          const e = task.t * task.t;
+          task.x = MathUtils.lerp(task.fromX, X.db + 6, e);
+          task.y = MathUtils.lerp(task.fromY, 60, task.t) - Math.sin(task.t * Math.PI) * 6;
+          if (task.t >= 1) {
+            task.phase = "done";
+            sim.completed++;
+            sim.dbFlash = 1;
+          }
+          break;
+        }
+      }
+    }
+
+    // The queue manager moves sorted work onto its lane when there is room.
+    while (sim.backlog.length) {
+      const task = sim.backlog[0];
+      const lane = task.high ? sim.lanes.express : sim.lanes.standard;
+      if (lane.length >= 15) break;
+      sim.backlog.shift();
+      lane.push(task);
+      task.phase = "lane";
+      task.x = X.laneStart;
+      task.y = task.high ? LANE.express : LANE.standard;
+    }
+
+    // Free workers take urgent work first.
+    for (const worker of sim.workers) {
+      if (!worker.active || worker.retiring || worker.task || worker.boot < 0.95) continue;
+      const lane = [sim.lanes.express, sim.lanes.standard].find((l) => l[0] && l[0].x >= X.head - 0.01);
+      if (!lane) break;
+      const task = lane.shift();
+      task.phase = "hop";
+      task.t = 0;
+      task.worker = worker.i;
+      task.fromX = task.x;
+      task.fromY = task.y;
+      task.toX = columnX(worker.i);
+      task.toY = COLUMN.bottom - 2;
+      worker.task = task;
+    }
+
+    sim.tasks = sim.tasks.filter((task) => task.phase !== "done");
+    for (const worker of sim.workers) worker.flash = Math.max(0, worker.flash - dt * 6);
+    sim.dbFlash = Math.max(0, sim.dbFlash - dt * 3);
+  }
+
+  return { sim, step, setCount, waiting, activeCount };
+}
+
+/* ----------------------------------------------------------------- programs */
+
+const pad = (n, size) => String(n).padStart(size, "0");
+
+function drawFlow(frame, model, time) {
+  const { sim } = model;
+  // Header: the words the architecture page's simulation uses.
+  frame.text(4, 2, "QUEUED", WHITE, 0.55);
+  frame.text(4 + textWidth("QUEUED "), 2, pad(model.waiting(), 3), ORANGE, 1);
+  const workers = `${pad(model.activeCount(), 2)}/20`;
+  const right = COLS - 4 - textWidth(workers);
+  frame.text(right, 2, workers, WHITE, 1);
+  frame.text(right - textWidth("WORKERS "), 2, "WORKERS", WHITE, 0.55);
+
+  // History band: queue depth as bars, the worker count as an orange line that follows it.
+  const base = 34;
+  const offset = HISTORY - sim.history.length;
+  sim.history.forEach((sample, k) => {
+    const x = 4 + (offset + k) * 2;
+    const depth = Math.min(16, sample.depth);
+    for (let h = 0; h < depth; h++) frame.dot(x, base - h, h < sample.urgent ? ORANGE : WHITE, h === depth - 1 ? 0.7 : 0.32);
+    frame.dot(x, base - Math.round(sample.workers * 0.78), ORANGE, 0.95);
+    frame.dot(x + 1, base - Math.round(sample.workers * 0.78), ORANGE, 0.6);
+  });
+  for (let x = 4; x < COLS - 4; x += 2) frame.dot(x, base + 1, WHITE, 0.1);
+  for (let x = 4; x < COLS - 4; x += 3) frame.dot(x, 38, WHITE, 0.06);
+
+  // Lanes and the dispatcher (queue manager).
+  for (let x = 0; x < X.intakeEnd; x += 2) frame.dot(x, LANE.intake + 3, WHITE, 0.08);
+  for (let x = X.laneStart; x <= X.head + 3; x += 2) {
+    frame.dot(x, LANE.express + 3, ORANGE, 0.16);
+    frame.dot(x, LANE.standard + 3, WHITE, 0.08);
+  }
+  frame.outline(X.dispatcher, 43, 8, 51, WHITE, 0.22);
+  const lease = Math.max(0, Math.sin((time * Math.PI * 2) / 3)) ** 8; // leader lease renewal
+  frame.rect(X.dispatcher + 3, 45, 2, 2, ORANGE, 0.3 + lease * 0.7);
+
+  // Worker columns.
+  const height = COLUMN.bottom - COLUMN.top + 1;
+  for (const worker of sim.workers) {
+    const x = columnX(worker.i);
+    frame.rect(x, COLUMN.bottom + 2, 4, 1, WHITE, 0.16);
+    if (worker.boot <= 0.01) continue;
+    const shown = Math.round(height * worker.boot);
+    for (let y = 0; y < shown; y++) {
+      const yy = COLUMN.bottom - y;
+      const cap = y === 0 || y === shown - 1;
+      frame.dot(x, yy, WHITE, cap ? 0.32 : 0.11);
+      frame.dot(x + 3, yy, WHITE, cap ? 0.32 : 0.11);
+      if (cap) frame.rect(x + 1, yy, 2, 1, WHITE, 0.32);
+    }
+    const task = worker.task;
+    if (task && task.phase === "work") {
+      const filled = Math.round(height * Math.min(1, task.t / task.duration));
+      const color = task.high ? ORANGE : WHITE;
+      for (let y = 0; y < filled; y++) frame.rect(x, COLUMN.bottom - y, 4, 1, color, y >= filled - 2 ? 1 : 0.6);
+    }
+    if (worker.flash > 0) frame.rect(x, COLUMN.top, 4, height, WHITE, worker.flash * 0.85);
+  }
+
+  // PostgreSQL: three stacked disks.
+  for (let k = 0; k < 3; k++) {
+    const y = 54 + k * 11;
+    frame.outline(X.db, y, 14, 8, WHITE, 0.3 + sim.dbFlash * 0.6);
+    frame.rect(X.db + 3, y + 3, 8, 2, ORANGE, 0.15 + sim.dbFlash * 0.85);
+  }
+
+  // Tasks.
+  for (const task of sim.tasks) {
+    if (task.phase === "sort" || task.phase === "work") continue;
+    if (task.phase === "persist") {
+      frame.rect(task.x, task.y, 2, 2, WHITE, 0.95);
+      continue;
+    }
+    const color = task.high ? ORANGE : WHITE;
+    frame.rect(task.x, task.y, 4, 3, color, 1);
+    frame.rect(task.x - 3, task.y + 1, 3, 1, color, 0.3); // a short motion trail
+  }
+}
+
+const CODE = [
+  [["async", ORANGE], [" ", WHITE], ["def", ORANGE], [" handler", WHITE], ["(payload):", WHITE, 0.6]],
+  [["    result ", WHITE], ["=", WHITE, 0.6], [" ", WHITE], ["await", ORANGE], [" process", WHITE], ["(payload)", WHITE, 0.6]],
+  [["    ", WHITE], ["return", ORANGE], [" {", WHITE, 0.6], ['"result"', AMBER_DIM, 1.6], [": result}", WHITE, 0.6]],
+];
+
+function drawCode(frame, model, time, since) {
+  frame.text(6, 4, "process_data.py", WHITE, 0.4);
+  for (let x = 4; x < COLS - 4; x += 3) frame.dot(x, 19, WHITE, 0.08);
+  let budget = Math.floor(since * 42); // characters typed so far
+  let lastX = 6;
+  let lastY = 26;
+  CODE.forEach((line, row) => {
+    let x = 6;
+    const y = 26 + row * 16;
+    for (const [string, color, a = 1] of line) {
+      const shown = Math.max(0, Math.min(string.length, budget));
+      if (shown) frame.text(x, y, string.slice(0, shown), color, Math.min(a, 1));
+      budget -= string.length;
+      x += textWidth(string.slice(0, shown));
+      if (shown) {
+        lastX = x;
+        lastY = y;
+      }
+    }
+  });
+  const typed = budget >= 0;
+  if (Math.floor(time * 2) % 2 === 0 || !typed) frame.rect(lastX + 1, lastY, 6, 11, ORANGE, typed ? 0.9 : 0.6);
+  if (!typed) return;
+
+  // Once the function is written, work leaves it and runs on a strip of workers.
+  const { sim } = model;
+  const lane = 80;
+  const strip = { x: 150, top: 70, bottom: 92 };
+  for (let x = 6; x < strip.x - 4; x += 2) frame.dot(x, lane + 2, WHITE, 0.08);
+  for (const task of sim.tasks) {
+    if (task.phase !== "intake" && task.phase !== "lane") continue;
+    const progress = task.phase === "intake" ? (task.x / X.intakeEnd) * 0.45 : 0.45 + ((task.x - X.laneStart) / (X.head - X.laneStart)) * 0.55;
+    const x = 6 + progress * (strip.x - 14);
+    const color = task.high ? ORANGE : WHITE;
+    frame.rect(x, lane, 4, 2, color, 1);
+    frame.rect(x - 3, lane, 3, 2, color, 0.25);
+  }
+  for (const worker of sim.workers) {
+    const x = strip.x + worker.i * 5;
+    frame.rect(x, strip.bottom + 2, 4, 1, WHITE, 0.16);
+    if (worker.boot <= 0.01) continue;
+    const height = Math.round((strip.bottom - strip.top + 1) * worker.boot);
+    for (let y = 0; y < height; y++) {
+      frame.dot(x, strip.bottom - y, WHITE, 0.12);
+      frame.dot(x + 3, strip.bottom - y, WHITE, 0.12);
+    }
+    const task = worker.task;
+    if (task && task.phase === "work") {
+      const filled = Math.round((strip.bottom - strip.top + 1) * Math.min(1, task.t / task.duration));
+      for (let y = 0; y < filled; y++) frame.rect(x, strip.bottom - y, 4, 1, task.high ? ORANGE : WHITE, y >= filled - 2 ? 1 : 0.6);
+    }
+    if (worker.flash > 0) frame.rect(x, strip.top, 4, strip.bottom - strip.top + 1, WHITE, worker.flash * 0.8);
+  }
+}
+
+function drawLogo(frame, model, time, since, logo) {
+  if (logo) {
+    const sweep = ((time * 0.35) % 1.6) - 0.3; // a slow highlight across the board
+    for (const [x, y, color] of logo.pixels) {
+      const glint = Math.max(0, 1 - Math.abs((x + y) / (COLS + ROWS) - sweep) * 14);
+      frame.dot(logo.x + x, logo.y + y, color, 0.85 + glint * 0.3);
+    }
+  }
+  const word = "TaskFlow";
+  const x = 86;
+  const y = 30;
+  const reveal = Math.min(word.length, Math.floor(since * 10));
+  frame.text(x, y, word.slice(0, reveal), WHITE, 1, 3);
+  // Work keeps arriving underneath.
+  for (let xx = 6; xx < COLS - 4; xx += 2) frame.dot(xx, 86, WHITE, 0.06);
+  for (const task of model.sim.tasks) {
+    if (task.phase !== "intake" && task.phase !== "lane") continue;
+    const progress = task.phase === "intake" ? task.x / X.intakeEnd * 0.4 : 0.4 + (task.x - X.laneStart) / (X.head - X.laneStart) * 0.6;
+    frame.rect(COLS - 8 - progress * (COLS - 16), 85, 3, 2, task.high ? ORANGE : WHITE, 1);
+  }
+}
+
+/** Reads the logo into LED pixels once, sized to the board. */
+async function loadLogo(url, rows) {
+  const image = new Image();
+  image.src = url;
+  await image.decode();
+  const height = rows;
+  const width = Math.round((image.naturalWidth / image.naturalHeight) * height);
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext("2d", { willReadFrequently: true });
+  context.drawImage(image, 0, 0, width, height);
+  const data = context.getImageData(0, 0, width, height).data;
+  const pixels = [];
+  for (let y = 0; y < height; y++)
+    for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * 4;
+      if (data[i + 3] < 120) continue;
+      pixels.push([x, y, [data[i] / 255, data[i + 1] / 255, data[i + 2] / 255]]);
+    }
+  return { pixels, width, height, x: 18, y: 25 };
 }
 
 /* --------------------------------------------------------------------- API */
 
 /**
  * @param {HTMLCanvasElement} canvas
- * @param {{ view: string, level: number, still: boolean, tags?: HTMLElement | null }} options
+ * @param {{ view: string, level: number, still: boolean }} options
  */
-export function createScene(canvas, { view = "hero", level = 1, still = false, tags = null }) {
+export function createScene(canvas, { view = "hero", level = 1, still = false }) {
   const compact = window.innerWidth < 760;
   const bloom = !compact && !still;
   const renderer = new WebGLRenderer({
@@ -283,590 +594,193 @@ export function createScene(canvas, { view = "hero", level = 1, still = false, t
     powerPreference: "high-performance",
     ...(bloom ? { outputBufferType: HalfFloatType } : {}),
   });
-  renderer.setClearColor(new Color(COLORS.bg), 1);
+  renderer.setClearColor(new Color(BG), 1);
   renderer.toneMapping = NeutralToneMapping;
-  const pixelRatio = Math.min(window.devicePixelRatio || 1, compact ? 1.5 : 1.75);
-  renderer.setPixelRatio(pixelRatio);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, compact ? 1.5 : 1.75));
+  if (bloom) renderer.setEffects([new UnrealBloomPass(new Vector2(window.innerWidth, window.innerHeight), 0.55, 0.5, 0.86)]);
 
   const scene = new Scene();
-  const camera = new OrthographicCamera(-10, 10, 10, -10, 0.1, 120);
-  const world = new Group();
-  scene.add(world);
+  const camera = new PerspectiveCamera(36, 1, 0.1, 200);
 
-  if (bloom) {
-    renderer.setEffects([new UnrealBloomPass(new Vector2(window.innerWidth, window.innerHeight), 0.34, 0.35, 0.92)]);
-  }
-
-  /* ----- materials ----- */
+  // Board texture: one texel per LED, written from JavaScript every frame.
+  const pixels = new Uint8Array(COLS * ROWS * 4);
+  const texture = new DataTexture(pixels, COLS, ROWS);
+  texture.colorSpace = SRGBColorSpace;
+  texture.magFilter = NearestFilter;
+  texture.minFilter = NearestFilter;
+  texture.needsUpdate = true;
 
   const shared = {
+    uBoard: { value: texture },
+    uGrid: { value: new Vector2(COLS, ROWS) },
     uLevel: { value: level },
-    uBg: { value: new Color(COLORS.bg) },
-    uFade: { value: new Vector2(18, 32) },
-    uTime: { value: 0 },
-    uFront: { value: new Vector3(0, 0, 1) },
-    uSide: { value: new Vector3(1, 0, 0) },
+    uRadius: { value: RADIUS },
   };
-  const cache = new Map();
-  const isoMaterial = (color, glow, warm) =>
-    new ShaderMaterial({
-      uniforms: {
-        uLevel: shared.uLevel,
-        uBg: shared.uBg,
-        uFade: shared.uFade,
-        uFront: shared.uFront,
-        uSide: shared.uSide,
-        uColor: { value: new Color(color) },
-        uGlow: { value: glow },
-        uWarm: { value: warm },
-      },
-      vertexShader: ISO_VERTEX,
-      fragmentShader: ISO_FRAGMENT,
-    });
-  /** Shared material for static parts; pass `own: true` for a light that changes on its own. */
-  function iso(color, { glow = 0, warm = 0, own = false } = {}) {
-    if (own) return isoMaterial(color, glow, warm);
-    const key = `${color}-${glow}-${warm}`;
-    if (!cache.has(key)) cache.set(key, isoMaterial(color, glow, warm));
-    return cache.get(key);
-  }
-  const instancedIso = (warm = 0) =>
-    new ShaderMaterial({
-      defines: { INSTANCED_GLOW: "" },
-      uniforms: {
-        uLevel: shared.uLevel,
-        uBg: shared.uBg,
-        uFade: shared.uFade,
-        uFront: shared.uFront,
-        uSide: shared.uSide,
-        uColor: { value: new Color(0xffffff) },
-        uGlow: { value: 0 },
-        uWarm: { value: warm },
-      },
-      vertexShader: ISO_VERTEX,
-      fragmentShader: ISO_FRAGMENT,
-    });
+  const boardGeometry = new PlaneGeometry(BOARD_W, BOARD_H, 96, 1);
+  const board = new Mesh(
+    boardGeometry,
+    new ShaderMaterial({ uniforms: { ...shared, uMirror: { value: 0 } }, vertexShader: BOARD_VERTEX, fragmentShader: BOARD_FRAGMENT }),
+  );
+  board.position.y = CENTER_Y;
+  scene.add(board);
 
-  function block(w, h, d, x, y, z, material) {
-    const mesh = new Mesh(new BoxGeometry(w, h, d), material);
-    mesh.position.set(x, y, z);
-    world.add(mesh);
-    return mesh;
-  }
+  const reflection = new Mesh(
+    boardGeometry,
+    new ShaderMaterial({ uniforms: { ...shared, uMirror: { value: 1 } }, vertexShader: BOARD_VERTEX, fragmentShader: BOARD_FRAGMENT }),
+  );
+  reflection.scale.y = -1;
+  reflection.position.y = -CENTER_Y;
+  scene.add(reflection);
 
-  /* ----- floor ----- */
-
+  const spill = new Vector3();
   const floor = new Mesh(
-    new PlaneGeometry(160, 160),
+    new PlaneGeometry(200, 200),
     new ShaderMaterial({
-      uniforms: { ...shared, uLine: { value: new Color(COLORS.line) } },
-      vertexShader: PLANE_VERTEX,
+      uniforms: { uSpill: { value: spill }, uLevel: shared.uLevel, uHalfWidth: { value: BOARD_W / 2 } },
+      vertexShader: FLOOR_VERTEX,
       fragmentShader: FLOOR_FRAGMENT,
+      transparent: true,
+      depthWrite: false,
+      blending: AdditiveBlending,
     }),
   );
   floor.rotation.x = -Math.PI / 2;
-  world.add(floor);
+  floor.position.y = 0.001;
+  floor.renderOrder = 1;
+  scene.add(floor);
 
-  /* ----- belts ----- */
-
-  function beltSegment(a, b, width, { stripe = COLORS.line, strength = 0.12, speed = 2.4, raised = false, trim = null }) {
-    const start = new Vector3(...a);
-    const end = new Vector3(...b);
-    const length = start.distanceTo(end);
-    const slope = Math.atan2(end.y - start.y, end.x - start.x);
-    const middle = start.clone().add(end).multiplyScalar(0.5);
-    const thickness = raised ? 0.22 : Y_BELT;
-    const body = new Mesh(new BoxGeometry(length, thickness, width), iso(COLORS.bodyDark));
-    body.position.copy(middle);
-    body.position.y -= thickness / 2;
-    body.rotation.z = slope;
-    world.add(body);
-
-    const top = new Mesh(
-      new PlaneGeometry(length, width * 0.82),
-      new ShaderMaterial({
-        uniforms: {
-          ...shared,
-          uSpeed: { value: speed },
-          uLength: { value: length },
-          uBase: { value: new Color(COLORS.belt) },
-          uStripe: { value: new Color(stripe) },
-          uStripeStrength: { value: strength },
-        },
-        vertexShader: PLANE_VERTEX,
-        fragmentShader: BELT_FRAGMENT,
-      }),
-    );
-    top.position.copy(middle);
-    top.position.y += 0.004;
-    top.rotation.set(-Math.PI / 2, 0, 0);
-    top.rotateOnWorldAxis(new Vector3(0, 0, 1), slope);
-    world.add(top);
-
-    if (trim) {
-      for (const side of [-1, 1]) {
-        const rail = new Mesh(new BoxGeometry(length, 0.06, 0.06), iso(trim, { glow: 0.9, warm: 1 }));
-        rail.position.copy(middle);
-        rail.position.z += side * (width / 2 - 0.03);
-        rail.position.y += 0.03;
-        rail.rotation.z = slope;
-        world.add(rail);
-      }
-    }
-  }
-
-  const intakePath = new Path([[-11.45, Y_BELT + HALF, 0], [-4.4, Y_BELT + HALF, 0]]);
-  const expressPath = new Path([[-2.85, Y_BELT + HALF, -1.5], [-0.6, Y_DECK + HALF, -1.5], [3.35, Y_DECK + HALF, -1.5]]);
-  const standardPath = new Path([[-2.85, Y_BELT + HALF, 1.0], [3.35, Y_BELT + HALF, 1.0]]);
-
-  beltSegment([-11.5, Y_BELT, 0], [-4.35, Y_BELT, 0], 0.9, { speed: 3.0 });
-  beltSegment([-2.85, Y_BELT, 1.0], [3.5, Y_BELT, 1.0], 0.9, { speed: 2.4, stripe: COLORS.ice, strength: 0.08 });
-  const express = { speed: 2.4, stripe: COLORS.ember, strength: 0.18, raised: true, trim: COLORS.ember };
-  beltSegment([-2.85, Y_BELT, -1.5], [-0.6, Y_DECK, -1.5], 0.9, express);
-  beltSegment([-0.6, Y_DECK, -1.5], [3.5, Y_DECK, -1.5], 0.9, express);
-  for (const x of [0.2, 1.75, 3.25]) block(0.22, Y_DECK - 0.22, 0.22, x, (Y_DECK - 0.22) / 2, -1.5, iso(COLORS.body));
-
-  /* ----- stations ----- */
-
-  // Client dock with a ">_" prompt on its front face.
-  block(1.9, 1.15, 1.9, -12.4, 0.575, 0, iso(COLORS.body));
-  block(1.5, 0.08, 1.5, -12.4, 1.19, 0, iso(COLORS.bodyDark));
-  const prompt = iso(COLORS.ember, { glow: 1.2, warm: 1 });
-  const glyph = new Group();
-  for (const sign of [1, -1]) {
-    const stroke = new Mesh(new BoxGeometry(0.3, 0.07, 0.04), prompt);
-    stroke.position.set(-0.08, sign * 0.08, 0);
-    stroke.rotation.z = -sign * 0.6;
-    glyph.add(stroke);
-  }
-  const underscore = new Mesh(new BoxGeometry(0.28, 0.07, 0.04), prompt);
-  underscore.position.set(0.3, -0.17, 0);
-  glyph.add(underscore);
-  glyph.position.set(-12.55, 0.62, 0.97);
-  world.add(glyph);
-
-  // API gate (FastAPI): tasks pass under it; its strip flashes as each is persisted.
-  block(0.34, 1.75, 0.34, GATE_X, 0.875, -0.78, iso(COLORS.body));
-  block(0.34, 1.75, 0.34, GATE_X, 0.875, 0.78, iso(COLORS.body));
-  block(0.5, 0.32, 2.0, GATE_X, 1.9, 0, iso(COLORS.body));
-  const gateLight = iso(COLORS.ember, { glow: 0.6, warm: 1, own: true });
-  block(0.52, 0.07, 1.7, GATE_X, 1.73, 0, gateLight);
-
-  // Dispatcher (queue manager): sorts tasks onto the two lanes; its beacon renews the leader lease.
-  block(1.5, 1.35, 4.1, -3.6, 0.675, -0.3, iso(COLORS.body));
-  block(1.1, 0.1, 3.5, -3.6, 1.4, -0.3, iso(COLORS.bodyDark));
-  const beacon = iso(COLORS.ember, { glow: 0.4, warm: 1, own: true });
-  const beaconMesh = new Mesh(new CylinderGeometry(0.18, 0.18, 0.28, 24), beacon);
-  beaconMesh.position.set(-3.6, 1.6, -1.6);
-  world.add(beaconMesh);
-
-  // KEDA: a mast beside the queues that polls their depth.
-  block(0.16, 2.3, 0.16, 3.6, 1.15, 2.55, iso(COLORS.body));
-  const kedaLight = iso(COLORS.ice, { glow: 0.3, own: true });
-  const kedaMesh = new Mesh(new CylinderGeometry(0.2, 0.2, 0.14, 24), kedaLight);
-  kedaMesh.position.set(3.6, 2.36, 2.55);
-  world.add(kedaMesh);
-
-  // PostgreSQL archive: three stacked disks with lit seams.
-  const seam = iso(COLORS.ice, { glow: 0.35, own: true });
-  for (let i = 0; i < 3; i++) {
-    const disk = new Mesh(new CylinderGeometry(1.05, 1.05, 0.42, 48), iso(COLORS.body));
-    disk.position.set(DB.x, 0.21 + i * 0.5, DB.z);
-    world.add(disk);
-    if (i < 2) {
-      const ring = new Mesh(new CylinderGeometry(1.07, 1.07, 0.06, 48), seam);
-      ring.position.set(DB.x, 0.45 + i * 0.5, DB.z);
-      world.add(ring);
-    }
-  }
-  const dbTop = new Mesh(new CylinderGeometry(0.75, 0.75, 0.04, 48), iso(COLORS.bodyDark));
-  dbTop.position.set(DB.x, 1.43, DB.z);
-  world.add(dbTop);
-
-  /* ----- workers ----- */
-
-  const pads = new InstancedMesh(new BoxGeometry(1.0, 0.04, 1.0), iso(COLORS.bodyDark), SLOTS.length);
-  const machines = new InstancedMesh(new BoxGeometry(0.86, MACHINE_H, 0.86), iso(COLORS.body), SLOTS.length);
-  const lampGeometry = new BoxGeometry(0.5, 0.05, 0.5);
-  const lampGlow = new Float32Array(SLOTS.length);
-  lampGeometry.setAttribute("aGlow", new InstancedBufferAttribute(lampGlow, 1));
-  const lamps = new InstancedMesh(lampGeometry, instancedIso(1), SLOTS.length);
-  const dummy = new Object3D();
-  const palette = { high: new Color(COLORS.ember), low: new Color(COLORS.ice), done: new Color(COLORS.paper) };
-  SLOTS.forEach((slot, i) => {
-    dummy.position.set(slot.x, 0.02, slot.z);
-    dummy.updateMatrix();
-    pads.setMatrixAt(i, dummy.matrix);
-    lamps.setColorAt(i, palette.low);
-  });
-  for (const mesh of [pads, machines, lamps]) {
-    mesh.frustumCulled = false;
-    world.add(mesh);
-  }
-
-  const workers = SLOTS.map(() => ({ rise: 0, active: false, task: null, retiring: false, tween: null }));
-
-  /* ----- tasks ----- */
-
-  const MAX_TASKS = compact ? 150 : 260;
-  const cubeGeometry = new BoxGeometry(CUBE, CUBE, CUBE);
-  const cubeGlow = new Float32Array(MAX_TASKS);
-  cubeGeometry.setAttribute("aGlow", new InstancedBufferAttribute(cubeGlow, 1));
-  const cubes = new InstancedMesh(cubeGeometry, instancedIso(1), MAX_TASKS);
-  cubes.frustumCulled = false;
-  world.add(cubes);
-  for (let i = 0; i < MAX_TASKS; i++) cubes.setColorAt(i, palette.low);
-
-  const tasks = Array.from({ length: MAX_TASKS }, (_, i) => ({
-    i,
-    alive: false,
-    high: false,
-    phase: "",
-    d: 0,
-    t: 0,
-    duration: 0,
-    lane: null,
-    worker: -1,
-    from: new Vector3(),
-    to: new Vector3(),
-    pos: new Vector3(),
-    scale: 1,
-    spin: 0,
-  }));
-  const lanes = {
-    express: { path: expressPath, order: [], capacity: 11 },
-    standard: { path: standardPath, order: [], capacity: 14 },
-  };
+  /* ----- programs and the wipe between them ----- */
 
   const random = seededRandom(2026);
-  const sim = {
-    mode: "auto",
-    manualWorkers: 2,
-    clock: 0,
-    debt: 0,
-    spawned: 0,
-    lastIntake: null,
-    nextPoll: 1,
-    idleSince: 0,
-    gateFlash: 0,
-    dbFlash: 0,
-    kedaFlash: 0,
+  const model = createSimulation(random);
+  let logo = null;
+  loadLogo(new URL("../assets/logo1.png", import.meta.url).href, 58).then((result) => (logo = result)).catch(() => {});
+
+  const frames = [new Frame(), new Frame()];
+  const programs = {
+    blank: () => {},
+    flow: (frame, time) => drawFlow(frame, model, time),
+    code: (frame, time, since) => drawCode(frame, model, time, since),
+    logo: (frame, time, since) => drawLogo(frame, model, time, since, logo),
   };
+  const show = { current: "blank", next: null, wipe: 0, since: 0, nextSince: 0 };
 
-  function rate() {
-    if (sim.mode === "manual") return { 2: 0.8, 10: 4.2, 20: 7.5 }[sim.manualWorkers] ?? 2;
-    const phase = (sim.clock + 9) % 16;
-    return phase < 5 ? 5.2 : 0.9; // a burst, then a quiet stretch
-  }
-
-  function spawn() {
-    const task = tasks.find((candidate) => !candidate.alive);
-    if (!task) return;
-    task.alive = true;
-    task.high = sim.spawned++ % 8 === 0; // one in eight is urgent, as on the architecture page
-    task.phase = "intake";
-    task.d = 0;
-    task.t = 0;
-    task.scale = 1;
-    task.spin = 0;
-    cubes.setColorAt(task.i, task.high ? palette.high : palette.low);
-    cubeGlow[task.i] = task.high ? 1.05 : 0.22;
-    sim.lastIntake = task;
-  }
-
-  function raise(worker, value) {
-    worker.tween?.pause();
-    if (still) {
-      worker.rise = value;
+  function switchProgram(name, instant = false) {
+    if (name === show.current && !show.next) return;
+    if (instant || still) {
+      show.current = name;
+      show.next = null;
+      show.since = still ? 60 : 0;
       return;
     }
-    worker.tween = animate(worker, {
-      rise: value,
-      duration: value ? 1100 : 600,
-      delay: value ? random() * 220 : 0,
-      ease: value ? "outElastic(1, .55)" : "inBack(1.6)",
+    show.next = name;
+    show.nextSince = 0;
+    show.wipe = 0;
+    animate(show, {
+      wipe: 1,
+      duration: 900,
+      ease: "inOutQuad",
+      composition: "replace",
+      onComplete: () => {
+        show.current = show.next;
+        show.since = show.nextSince;
+        show.next = null;
+        show.wipe = 0;
+      },
     });
   }
 
-  function retire(worker) {
-    worker.active = false;
-    worker.retiring = false;
-    raise(worker, 0);
-  }
-
-  function setWorkerCount(count) {
-    workers.forEach((worker, index) => {
-      const wanted = index < count;
-      if (wanted && (!worker.active || worker.retiring)) {
-        worker.active = true;
-        worker.retiring = false;
-        raise(worker, 1);
-      } else if (!wanted && worker.active && !worker.retiring) {
-        worker.retiring = true;
-        if (!worker.task) retire(worker);
-      }
-    });
-  }
-
-  const activeCount = () => workers.filter((worker) => worker.active && !worker.retiring).length;
-  const backlog = () => tasks.filter((task) => task.alive && task.phase === "sort").length;
-
-  function poll() {
-    sim.kedaFlash = 1;
-    if (sim.mode === "manual") return setWorkerCount(sim.manualWorkers);
-    const waiting = lanes.standard.order.length + lanes.express.order.length + backlog();
-    const current = activeCount();
-    const target = MathUtils.clamp(Math.ceil(waiting / 1.6) + 2, 2, 20);
-    if (waiting === 0) {
-      if (!sim.idleSince) sim.idleSince = sim.clock;
-    } else sim.idleSince = 0;
-    if (target > current) setWorkerCount(target);
-    else if (sim.idleSince && sim.clock - sim.idleSince > 4 && current > 2) setWorkerCount(Math.max(2, current - 3));
-  }
-
-  function step(dt) {
-    sim.clock += dt;
-    shared.uTime.value += dt;
-
-    // Arrivals at the client dock, kept a cube apart on the intake belt.
-    sim.debt = Math.min(sim.debt + rate() * dt, 4);
-    const intakeClear = !sim.lastIntake || sim.lastIntake.phase !== "intake" || sim.lastIntake.d > 0.46;
-    if (sim.debt >= 1 && intakeClear) {
-      sim.debt -= 1;
-      spawn();
+  function compose(time) {
+    const [a, b] = frames;
+    a.clear();
+    programs[show.current](a, time, show.since);
+    if (show.next) {
+      b.clear();
+      programs[show.next](b, time, show.nextSince);
     }
-
-    if (sim.clock >= sim.nextPoll) {
-      sim.nextPoll += 2;
-      poll();
-    }
-
-    for (const task of tasks) {
-      if (!task.alive) continue;
-      switch (task.phase) {
-        case "intake": {
-          const before = task.d;
-          task.d += 3.0 * dt;
-          intakePath.at(task.d, task.pos);
-          if (before < GATE_X + 11.45 && task.d >= GATE_X + 11.45) sim.gateFlash = 1;
-          if (task.d >= intakePath.length) {
-            task.phase = "sort";
-            task.t = 0;
+    const sweep = show.wipe * (COLS + ROWS * 0.5 + 24) - 12;
+    let r = 0;
+    let g = 0;
+    let bl = 0;
+    for (let y = 0; y < ROWS; y++) {
+      for (let x = 0; x < COLS; x++) {
+        const i = (y * COLS + x) * 3;
+        let c0 = a.rgb[i];
+        let c1 = a.rgb[i + 1];
+        let c2 = a.rgb[i + 2];
+        if (show.next) {
+          const edge = x + y * 0.5 - sweep;
+          if (edge < 0) {
+            c0 = b.rgb[i];
+            c1 = b.rgb[i + 1];
+            c2 = b.rgb[i + 2];
           }
-          break;
+          const glow = Math.max(0, 1 - Math.abs(edge) / 6);
+          c0 = Math.max(c0, ORANGE[0] * glow);
+          c1 = Math.max(c1, ORANGE[1] * glow);
+          c2 = Math.max(c2, ORANGE[2] * glow);
         }
-        case "sort": {
-          task.t += dt;
-          const lane = task.high ? lanes.express : lanes.standard;
-          if (task.t > 0.3 && lane.order.length < lane.capacity) {
-            task.phase = "belt";
-            task.lane = lane;
-            task.d = 0;
-            lane.order.push(task);
-            lane.path.at(0, task.pos);
-          }
-          break;
-        }
-        case "belt": {
-          const index = task.lane.order.indexOf(task);
-          const stop = task.lane.path.length - index * 0.46;
-          task.d = Math.min(task.d + 2.4 * dt, stop);
-          task.lane.path.at(task.d, task.pos);
-          break;
-        }
-        case "hop": {
-          task.t = Math.min(1, task.t + dt / 0.55);
-          task.pos.lerpVectors(task.from, task.to, task.t);
-          task.pos.y += 4 * 1.1 * task.t * (1 - task.t);
-          task.spin = task.t * Math.PI * 0.5;
-          if (task.t >= 1) {
-            task.phase = "work";
-            task.t = 0;
-            task.duration = 1.2 + random() * 0.9;
-          }
-          break;
-        }
-        case "work": {
-          task.t += dt;
-          task.scale = Math.max(0, 1 - task.t / 0.22);
-          if (task.t >= task.duration) {
-            const worker = workers[task.worker];
-            task.phase = "out";
-            task.t = 0;
-            task.from.copy(task.to);
-            task.to.copy(DB_TOP);
-            task.scale = 0;
-            cubes.setColorAt(task.i, palette.done);
-            cubeGlow[task.i] = 0.08;
-            worker.task = null;
-            if (worker.retiring) retire(worker);
-          }
-          break;
-        }
-        case "out": {
-          task.t = Math.min(1, task.t + dt / 0.95);
-          task.pos.lerpVectors(task.from, task.to, task.t);
-          task.pos.y += 4 * 2.2 * task.t * (1 - task.t);
-          task.scale = task.t < 0.12 ? task.t / 0.12 : task.t > 0.9 ? (1 - task.t) / 0.1 : 1;
-          task.spin = -task.t * Math.PI;
-          if (task.t >= 1) {
-            task.alive = false;
-            sim.dbFlash = 1;
-          }
-          break;
-        }
+        // Texture rows run bottom-up.
+        const o = ((ROWS - 1 - y) * COLS + x) * 4;
+        pixels[o] = Math.min(255, c0 * 255);
+        pixels[o + 1] = Math.min(255, c1 * 255);
+        pixels[o + 2] = Math.min(255, c2 * 255);
+        pixels[o + 3] = 255;
+        r += c0;
+        g += c1;
+        bl += c2;
       }
     }
-
-    // Free workers claim the express queue first, then the standard queue.
-    for (let w = 0; w < workers.length; w++) {
-      const worker = workers[w];
-      if (!worker.active || worker.retiring || worker.task || worker.rise < 0.85) continue;
-      const lane = [lanes.express, lanes.standard].find(
-        (candidate) => candidate.order[0] && candidate.order[0].d >= candidate.path.length - 0.02,
-      );
-      if (!lane) break;
-      const task = lane.order.shift();
-      task.phase = "hop";
-      task.t = 0;
-      task.worker = w;
-      task.from.copy(task.pos);
-      task.to.set(SLOTS[w].x, MACHINE_H + HALF, SLOTS[w].z);
-      worker.task = task;
-    }
-
-    sim.gateFlash = Math.max(0, sim.gateFlash - dt * 3);
-    sim.dbFlash = Math.max(0, sim.dbFlash - dt * 2.5);
-    sim.kedaFlash = Math.max(0, sim.kedaFlash - dt * 1.6);
-  }
-
-  function writeInstances() {
-    for (const task of tasks) {
-      if (task.alive && task.phase !== "sort") {
-        dummy.position.copy(task.pos);
-        dummy.rotation.set(0, 0, task.spin);
-        dummy.scale.setScalar(Math.max(task.scale, 0.0001));
-      } else {
-        dummy.position.set(0, -10, 0);
-        dummy.rotation.set(0, 0, 0);
-        dummy.scale.setScalar(0.0001);
-      }
-      dummy.updateMatrix();
-      cubes.setMatrixAt(task.i, dummy.matrix);
-    }
-    cubes.instanceMatrix.needsUpdate = true;
-    cubes.instanceColor.needsUpdate = true;
-    cubeGeometry.attributes.aGlow.needsUpdate = true;
-
-    workers.forEach((worker, i) => {
-      const rise = Math.max(0.0001, worker.rise);
-      dummy.rotation.set(0, 0, 0);
-      dummy.position.set(SLOTS[i].x, (MACHINE_H * rise) / 2 + 0.02, SLOTS[i].z);
-      dummy.scale.set(1, rise, 1);
-      dummy.updateMatrix();
-      machines.setMatrixAt(i, dummy.matrix);
-      dummy.position.y = MACHINE_H * rise + 0.03;
-      dummy.scale.setScalar(worker.rise < 0.05 ? 0.0001 : 1);
-      dummy.updateMatrix();
-      lamps.setMatrixAt(i, dummy.matrix);
-      const task = worker.task;
-      const working = task && task.phase === "work";
-      lamps.setColorAt(i, working && task.high ? palette.high : palette.low);
-      lampGlow[i] = working ? 1.15 : worker.active ? 0.14 : 0;
-    });
-    machines.instanceMatrix.needsUpdate = true;
-    lamps.instanceMatrix.needsUpdate = true;
-    lamps.instanceColor.needsUpdate = true;
-    lampGeometry.attributes.aGlow.needsUpdate = true;
-
-    gateLight.uniforms.uGlow.value = 0.5 + sim.gateFlash * 2.2;
-    seam.uniforms.uGlow.value = 0.3 + sim.dbFlash * 1.6;
-    kedaLight.uniforms.uGlow.value = 0.25 + sim.kedaFlash * 2.2;
-    beacon.uniforms.uGlow.value = 0.3 + Math.max(0, Math.sin((sim.clock * Math.PI * 2) / 3)) ** 8 * 2.4;
+    const n = COLS * ROWS;
+    spill.set((r / n) * 3, (g / n) * 3, (bl / n) * 3);
+    texture.needsUpdate = true;
   }
 
   /* ----- camera rig ----- */
 
   const narrow = () => canvas.clientWidth / Math.max(canvas.clientHeight, 1) < 0.9;
   const resolve = (name) => (narrow() && VIEWS[`${name}Narrow`]) || VIEWS[name] || VIEWS.hero;
-  const rig = { ...resolve(view), level, pointerX: 0, pointerY: 0 };
+  const framing = (target) => ({
+    px: target.pos[0],
+    py: target.pos[1],
+    pz: target.pos[2],
+    tx: target.target[0],
+    ty: target.target[1],
+    tz: target.target[2],
+    fov: target.fov,
+    lift: target.lift ?? 0,
+  });
+  const rig = { ...framing(resolve(view)), level, pointerX: 0, pointerY: 0 };
   let currentView = view;
   let pointerX = 0;
   let pointerY = 0;
+  switchProgram(resolve(view).program, true);
 
   function placeCamera() {
+    camera.position.set(rig.px + rig.pointerX * 0.8, rig.py + rig.pointerY * 0.5, rig.pz);
+    camera.lookAt(rig.tx, rig.ty, rig.tz);
+    // `lift` slides the picture up without tilting the camera (phones keep the board above the text).
     const width = canvas.clientWidth || window.innerWidth;
     const height = canvas.clientHeight || window.innerHeight;
-    const h = rig.height;
-    const w = h * (width / height);
-    const sx = rig.shiftX * w;
-    const sy = rig.shiftY * h;
-    camera.left = -w / 2 - sx;
-    camera.right = w / 2 - sx;
-    camera.top = h / 2 - sy;
-    camera.bottom = -h / 2 - sy;
-    const az = MathUtils.degToRad(rig.az + rig.pointerX * 3);
-    shared.uFront.value.set(Math.sin(az - 0.44), 0, Math.cos(az - 0.44));
-    shared.uSide.value.set(Math.sin(az + 1.13), 0, Math.cos(az + 1.13));
-    const el = MathUtils.degToRad(MathUtils.clamp(rig.el + rig.pointerY * 2, 5, 88));
-    const r = 50;
-    camera.position.set(
-      rig.x + r * Math.cos(el) * Math.sin(az),
-      rig.y + r * Math.sin(el),
-      rig.z + r * Math.cos(el) * Math.cos(az),
-    );
-    camera.lookAt(rig.x, rig.y, rig.z);
-    camera.updateProjectionMatrix();
+    camera.fov = rig.fov;
+    camera.setViewOffset(width, height, 0, rig.lift * height, width, height);
   }
 
-  /* ----- floor tags: DOM labels pinned to the stations ----- */
-
-  const tagElements = tags ? [...tags.querySelectorAll("[data-anchor]")] : [];
-  const projected = new Vector3();
-  function placeTags() {
-    if (!tagElements.length) return;
-    const visible = MathUtils.clamp((rig.level - 0.55) * 3, 0, 1) * (currentView.startsWith("hero") ? 1 : 0);
-    tags.style.opacity = visible.toFixed(3);
-    if (!visible) return;
-    const width = canvas.clientWidth;
-    const height = canvas.clientHeight;
-    for (const element of tagElements) {
-      projected.copy(ANCHORS[element.dataset.anchor]).project(camera);
-      const x = ((projected.x + 1) / 2) * width;
-      const y = ((1 - projected.y) / 2) * height;
-      element.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`;
-      // A label that would sit under the navigation bar stays hidden.
-      element.style.visibility = y < 124 || x < 24 || x > width - 24 ? "hidden" : "visible";
-    }
-  }
-
-  /* ----- loop ----- */
-
-  const framing = (target) => ({
-    x: target.x,
-    y: target.y,
-    z: target.z,
-    az: target.az,
-    el: target.el,
-    height: target.height,
-    shiftX: target.shiftX,
-    shiftY: target.shiftY,
-  });
-
-  function render() {
+  function render(time) {
     shared.uLevel.value = rig.level;
-    writeInstances();
+    compose(time);
     placeCamera();
     renderer.render(scene, camera);
-    placeTags();
   }
 
   function resize() {
     const width = canvas.clientWidth || window.innerWidth;
     const height = canvas.clientHeight || window.innerHeight;
     renderer.setSize(width, height, false);
+    camera.aspect = width / height;
+    camera.updateProjectionMatrix();
     Object.assign(rig, framing(resolve(currentView)));
-    if (still) render();
+    if (still) render(model.sim.clock);
   }
 
   const timer = new Timer();
@@ -875,21 +789,19 @@ export function createScene(canvas, { view = "hero", level = 1, still = false, t
   function frame() {
     timer.update();
     const dt = Math.min(timer.getDelta(), 0.05);
-    step(dt);
+    model.step(dt);
+    show.since += dt;
+    show.nextSince += dt;
     rig.pointerX += (pointerX - rig.pointerX) * Math.min(1, dt * 2);
     rig.pointerY += (pointerY - rig.pointerY) * Math.min(1, dt * 2);
-    // Behind reading sections the floor is barely visible: draw it at half rate.
+    // Behind reading sections the board is barely visible: draw it at half rate.
     if (rig.level < 0.15 && tick++ % 2) return;
-    render();
+    render(model.sim.clock);
   }
 
-  // Start with two workers and traffic already on the belts.
-  setWorkerCount(2);
-  workers.slice(0, 2).forEach((worker) => {
-    worker.tween?.pause();
-    worker.rise = 1;
-  });
-  for (let i = 0; i < 300; i++) step(1 / 30);
+  // Start with traffic already on the board.
+  for (let i = 0; i < 240; i++) model.step(1 / 30);
+  if (still) model.sim.workers.forEach((worker) => (worker.boot = worker.active ? 1 : 0));
 
   window.addEventListener("resize", resize);
   if (!still && matchMedia("(pointer: fine)").matches) {
@@ -903,46 +815,50 @@ export function createScene(canvas, { view = "hero", level = 1, still = false, t
     );
   }
   resize();
-  if (still) render();
+  if (still) render(model.sim.clock);
   else renderer.setAnimationLoop(frame);
 
   function tween(params, duration, ease) {
     if (still) {
       Object.assign(rig, params);
-      render();
+      render(model.sim.clock);
       return Promise.resolve();
     }
     return animate(rig, { ...params, duration, ease, composition: "replace" }).then(() => {});
   }
 
   return {
-    /** Moves the camera to a named framing. */
+    /** Moves the camera to a named framing and loads that framing's program. */
     goTo(name, duration = 1600, ease = "inOutCubic") {
       currentView = name;
-      return tween(framing(resolve(name)), duration, ease);
+      const target = resolve(name);
+      switchProgram(target.program, duration === 0);
+      return tween(framing(target), duration, ease);
     },
     /** Jumps straight to a framing (a page arriving mid-transition starts here). */
     jumpTo(name) {
       currentView = name;
-      Object.assign(rig, framing(resolve(name)));
-      if (still) render();
+      const target = resolve(name);
+      switchProgram(target.program, true);
+      Object.assign(rig, framing(target));
+      if (still) render(model.sim.clock);
     },
     setLevel(value, duration = 900) {
       return tween({ level: value }, duration, "outQuad");
     },
     /** Fixed worker count for the landing page's scaling controls. */
     setWorkers(count) {
-      sim.mode = "manual";
-      sim.manualWorkers = count;
-      setWorkerCount(count);
+      model.sim.mode = "manual";
+      model.sim.manual = count;
+      model.setCount(count);
       if (still) {
-        workers.forEach((worker, i) => (worker.rise = i < count ? 1 : 0));
-        render();
+        model.sim.workers.forEach((worker) => (worker.boot = worker.i < count ? 1 : 0));
+        render(model.sim.clock);
       }
     },
     /** Back to bursts of work, scaled automatically from the queue depth. */
     auto() {
-      sim.mode = "auto";
+      model.sim.mode = "auto";
     },
     get view() {
       return currentView;

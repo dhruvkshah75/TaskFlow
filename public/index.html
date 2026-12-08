@@ -8,7 +8,7 @@
       name="description"
       content="Run distributed Python tasks with priority queues, dynamic code uploads, and Kubernetes autoscaling. Explore TaskFlow and run it locally."
     />
-    <meta name="theme-color" content="#07080a" />
+    <meta name="theme-color" content="#050505" />
     <meta name="color-scheme" content="dark" />
     <link rel="icon" href="assets/logo1.png" />
     <meta name="page-type" content="software" />
@@ -48,13 +48,17 @@
   </head>
   <body>
     <canvas class="scene" aria-hidden="true"></canvas>
-    <div class="floor-tags" aria-hidden="true">
-      <span data-anchor="submit"><b>Submit</b></span>
-      <span data-anchor="queue"><b>Queue</b></span>
-      <span data-anchor="execute"><b>Execute</b></span>
-      <span data-anchor="persist"><b>Persist</b></span>
-    </div>
-    <div class="curtain" aria-hidden="true"></div>
+    <canvas class="curtain" aria-hidden="true"></canvas>
+    <!-- Takes the aubergine out of the terminal recordings, keeping their orange and white text. -->
+    <svg class="sr-only" aria-hidden="true" focusable="false">
+      <filter id="terminal-ink" color-interpolation-filters="sRGB">
+        <feComponentTransfer>
+          <feFuncR type="linear" slope="1.2" intercept="-0.21" />
+          <feFuncG type="linear" slope="1.14" intercept="-0.06" />
+          <feFuncB type="linear" slope="1.2" intercept="-0.17" />
+        </feComponentTransfer>
+      </filter>
+    </svg>
     <div class="site">
       <a id="skip-content" class="skip" href="#main">Skip to content</a>
       <header class="nav nav-shell">

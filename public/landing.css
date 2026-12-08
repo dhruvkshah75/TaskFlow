@@ -1,16 +1,17 @@
 /* ==========================================================================
-   TaskFlow · "The floor"
+   TaskFlow · "The status board"
    Shared design system for index.html and architecture.html.
 
-   The page sits on a dark factory floor rendered in WebGL (js/scene.js): an
-   isometric model of TaskFlow where task cubes ride belts to worker machines.
+   The page sits in a dark room in front of the TaskFlow status board, a
+   curved LED dot-matrix wall rendered in WebGL (js/scene.js) that types your
+   handler, shows the queues and worker columns at work, and ends on the logo.
    The UI borrows from it: logo-orange blocks with a deeper extruded edge,
-   machine-plate panels with registration ticks, chevrons from the belts.
+   machine-plate panels with registration ticks, chevrons from the lanes.
 
-   Colour has one meaning everywhere it appears:
-     ember  high-priority work and primary actions (the logo's own orange)
-     ice    standard work and live state
-     paper  completed work and text
+   Colour has one meaning everywhere it appears, as on the board:
+     ember  urgent work and primary actions (the logo's own orange)
+     led    standard work and live state (warm-white LEDs)
+     paper  text
    ========================================================================== */
 
 @font-face {
@@ -50,11 +51,11 @@
 :root {
   color-scheme: dark;
 
-  --bg: #07080a;
-  --bg-2: #0b0c0f;
-  --plate: #0f1115;
-  --plate-2: #15181d;
-  --well: #050607;
+  --bg: #050505;
+  --bg-2: #090909;
+  --plate: #0e0e0e;
+  --plate-2: #141414;
+  --well: #020202;
   --line: rgba(255, 255, 255, 0.075);
   --line-2: rgba(255, 255, 255, 0.13);
   --line-3: rgba(255, 255, 255, 0.24);
@@ -62,11 +63,11 @@
   --ember: #f88008; /* logo top face */
   --ember-front: #f06018; /* logo front face */
   --ember-side: #c22b2b; /* logo side face, deepened for the button edge */
-  --ice: #cfe0ff;
-  --paper: #f2f1ec;
-  --text-2: #c9cbd1;
-  --text-3: #9da1aa;
-  --text-4: #80858e;
+  --led: #f2ede2; /* warm-white LED: standard work, live state */
+  --paper: #f2f0ea;
+  --text-2: #cbc8c1;
+  --text-3: #a09c95;
+  --text-4: #868279;
 
   --display: "Hubot Sans", "Mona Sans", "Segoe UI", system-ui, sans-serif;
   --body: "Mona Sans", "Segoe UI", system-ui, sans-serif;
@@ -159,12 +160,12 @@ video {
 }
 
 :focus-visible {
-  outline: 2px solid var(--ice);
+  outline: 2px solid var(--led);
   outline-offset: 3px;
   border-radius: 4px;
 }
 
-/* ---------- Stage: WebGL floor, station tags, transition curtain ---------- */
+/* ---------- Stage: the WebGL status board and the transition curtain ---------- */
 
 .scene {
   position: fixed;
@@ -176,81 +177,31 @@ video {
   pointer-events: none;
 }
 
-.no-webgl .scene,
-.no-webgl .floor-tags {
+.no-webgl .scene {
   display: none;
 }
 
+/* Without WebGL the room keeps a faint LED grid and a warm glow where the board would be. */
 .no-webgl body {
   background:
-    radial-gradient(ellipse 70% 45% at 60% 22%, rgba(248, 128, 8, 0.08), transparent 70%),
-    linear-gradient(rgba(255, 255, 255, 0.035) 1px, transparent 1px) 0 0 / 48px 48px,
-    linear-gradient(90deg, rgba(255, 255, 255, 0.035) 1px, transparent 1px) 0 0 / 48px 48px,
+    radial-gradient(ellipse 70% 40% at 55% 22%, rgba(248, 128, 8, 0.08), transparent 70%),
+    radial-gradient(circle, rgba(255, 255, 255, 0.05) 1px, transparent 1.5px) 0 0 / 14px 14px,
     var(--bg);
 }
 
-.floor-tags {
-  position: fixed;
-  inset: 0;
-  z-index: 1;
-  opacity: 0;
-  pointer-events: none;
-}
-
-.floor-tags span {
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 0;
-  height: 0;
-}
-
-/* A leader line drops from each label to its station. */
-.floor-tags span::after {
-  content: "";
-  position: absolute;
-  bottom: 0;
-  left: -0.5px;
-  width: 1px;
-  height: 26px;
-  background: linear-gradient(var(--line-3), rgba(255, 255, 255, 0.5));
-}
-
-.floor-tags b {
-  position: absolute;
-  bottom: 26px;
-  left: 0;
-  padding: 5px 9px 4px;
-  border: 1px solid var(--line-2);
-  border-radius: 6px;
-  background: rgba(7, 8, 10, 0.78);
-  color: var(--text-2);
-  font: 600 0.75rem / 1 var(--display);
-  font-stretch: 110%;
-  letter-spacing: 0.01em;
-  white-space: nowrap;
-  transform: translateX(-50%);
-}
-
+/* Page-transition curtain: an LED-dot canvas drawn by js/transition.js. */
 .curtain {
   position: fixed;
   inset: 0;
   z-index: 100;
-  display: grid;
+  display: block;
+  width: 100%;
+  height: 100%;
   pointer-events: none;
-  perspective: 1000px;
 }
 
 .arriving:not(.motion-failed) .curtain {
   background: var(--bg);
-}
-
-.curtain i {
-  display: block;
-  background: var(--bg);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.04);
-  backface-visibility: hidden;
-  opacity: 0;
 }
 
 .is-leaving .curtain,
@@ -398,7 +349,7 @@ video {
   position: relative;
   border: 1px solid var(--line-2);
   border-radius: var(--radius);
-  background: linear-gradient(180deg, rgba(21, 24, 29, 0.94), rgba(12, 13, 16, 0.94));
+  background: linear-gradient(180deg, rgba(19, 19, 19, 0.94), rgba(10, 10, 10, 0.94));
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.05),
     0 40px 90px -50px rgba(0, 0, 0, 0.95);
@@ -436,7 +387,7 @@ video {
 
 .nav-shell.is-scrolled {
   border-bottom-color: var(--line);
-  background: rgba(7, 8, 10, 0.78);
+  background: rgba(5, 5, 5, 0.78);
   -webkit-backdrop-filter: blur(14px) saturate(1.2);
   backdrop-filter: blur(14px) saturate(1.2);
 }
@@ -639,13 +590,13 @@ video {
   padding-bottom: clamp(20px, 3vh, 36px);
 }
 
-/* Keeps the headline area quiet where it overlaps the floor. */
+/* Keeps the headline area quiet where it overlaps the board's reflection. */
 .hero::before {
   content: "";
   position: absolute;
   inset: 30% 0 0;
   z-index: -1;
-  background: linear-gradient(180deg, rgba(7, 8, 10, 0), rgba(7, 8, 10, 0.86) 45%);
+  background: linear-gradient(180deg, rgba(5, 5, 5, 0), rgba(5, 5, 5, 0.86) 45%);
   pointer-events: none;
 }
 
@@ -673,7 +624,7 @@ video {
   padding: 7px 13px 6px;
   border: 1px solid var(--line-2);
   border-radius: 8px;
-  background: rgba(7, 8, 10, 0.7);
+  background: rgba(5, 5, 5, 0.7);
   color: var(--text-2);
   font-family: var(--display);
   font-size: 0.8125rem;
@@ -688,8 +639,8 @@ video {
   height: 8px;
   flex: 0 0 8px;
   border-radius: 2px;
-  background: var(--ice);
-  box-shadow: 0 0 0 3px rgba(207, 224, 255, 0.14), 0 0 12px rgba(207, 224, 255, 0.7);
+  background: var(--led);
+  box-shadow: 0 0 0 3px rgba(242, 237, 226, 0.14), 0 0 12px rgba(242, 237, 226, 0.7);
 }
 
 .hero-title {
@@ -729,7 +680,7 @@ video {
   font-size: 0.9375rem;
 }
 
-/* ---------- Facts: painted floor markings ---------- */
+/* ---------- Facts ---------- */
 
 .facts {
   display: grid;
@@ -761,7 +712,7 @@ video {
 }
 
 .fact:first-child .fact-value {
-  color: var(--ice);
+  color: var(--led);
 }
 
 .fact:nth-child(2) .fact-value {
@@ -781,7 +732,7 @@ video {
   padding-block: var(--section);
 }
 
-/* Each numbered station gets its number painted large on the floor. */
+/* Each numbered section gets its number drawn large and hollow behind it. */
 .section[data-index]::before {
   content: attr(data-index);
   content: attr(data-index) / "";
@@ -912,7 +863,7 @@ video {
 }
 
 .code-green {
-  color: var(--ice);
+  color: var(--led);
 }
 
 .execution {
@@ -931,7 +882,7 @@ video {
 }
 
 .live {
-  color: var(--ice);
+  color: var(--led);
   white-space: nowrap;
 }
 
@@ -944,7 +895,7 @@ video {
 
 @keyframes pulse {
   50% {
-    box-shadow: 0 0 0 6px rgba(207, 224, 255, 0);
+    box-shadow: 0 0 0 6px rgba(242, 237, 226, 0);
   }
 }
 
@@ -967,8 +918,8 @@ video {
   height: 44px;
   border: 1px solid var(--line-3);
   border-radius: 8px;
-  background: linear-gradient(180deg, #2a2e36, #1b1e24);
-  box-shadow: 0 4px 0 #111317;
+  background: linear-gradient(180deg, #2a2a2a, #1a1a1a);
+  box-shadow: 0 4px 0 #0e0e0e;
   color: var(--paper);
   font-size: 0.875rem;
 }
@@ -1008,8 +959,8 @@ video {
   width: 9px;
   height: 9px;
   border-radius: 2px;
-  background: var(--ice);
-  box-shadow: 0 0 12px rgba(207, 224, 255, 0.8);
+  background: var(--led);
+  box-shadow: 0 0 12px rgba(242, 237, 226, 0.8);
   animation: travel 4s var(--ease) infinite;
 }
 
@@ -1047,7 +998,7 @@ video {
 }
 
 .console-result span:first-child {
-  color: var(--ice);
+  color: var(--led);
 }
 
 .demo-note {
@@ -1056,7 +1007,7 @@ video {
   font-size: 0.8125rem;
 }
 
-/* ---------- How it works: the worker floor shows through on the right ---------- */
+/* ---------- How it works: the board's worker columns show through on the right ---------- */
 
 .feature-section {
   min-height: 100vh;
@@ -1068,8 +1019,8 @@ video {
   inset: 0;
   z-index: -1;
   background:
-    linear-gradient(90deg, rgba(7, 8, 10, 0.94) 0%, rgba(7, 8, 10, 0.82) 34%, rgba(7, 8, 10, 0) 58%),
-    linear-gradient(0deg, rgba(7, 8, 10, 0.95) 0%, rgba(7, 8, 10, 0) 34%);
+    linear-gradient(90deg, rgba(5, 5, 5, 0.94) 0%, rgba(5, 5, 5, 0.82) 34%, rgba(5, 5, 5, 0) 58%),
+    linear-gradient(0deg, rgba(5, 5, 5, 0.95) 0%, rgba(5, 5, 5, 0) 34%);
   pointer-events: none;
 }
 
@@ -1089,7 +1040,7 @@ video {
   padding: 4px;
   border: 1px solid var(--line-2);
   border-radius: 12px;
-  background: rgba(7, 8, 10, 0.8);
+  background: rgba(5, 5, 5, 0.8);
 }
 
 .scale-button {
@@ -1110,9 +1061,9 @@ video {
 }
 
 .scale-button[aria-pressed="true"] {
-  background: var(--ice);
+  background: var(--led);
   color: var(--bg);
-  box-shadow: 0 3px 0 #7f93b8;
+  box-shadow: 0 3px 0 #8a857b;
 }
 
 .scale-surface {
@@ -1166,9 +1117,9 @@ video {
 }
 
 .pod.active {
-  border: 1px solid var(--ice);
-  background: linear-gradient(180deg, rgba(207, 224, 255, 0.9), rgba(207, 224, 255, 0.55));
-  box-shadow: 0 3px 0 rgba(127, 147, 184, 0.8), 0 0 16px -2px rgba(207, 224, 255, 0.6);
+  border: 1px solid var(--led);
+  background: linear-gradient(180deg, rgba(242, 237, 226, 0.9), rgba(242, 237, 226, 0.55));
+  box-shadow: 0 3px 0 rgba(127, 147, 184, 0.8), 0 0 16px -2px rgba(242, 237, 226, 0.6);
 }
 
 .scale-caption {
@@ -1244,7 +1195,7 @@ video {
   padding: 30px;
   border: 1px solid var(--line-2);
   border-radius: var(--radius);
-  background: linear-gradient(180deg, rgba(21, 24, 29, 0.94), rgba(12, 13, 16, 0.94));
+  background: linear-gradient(180deg, rgba(19, 19, 19, 0.94), rgba(10, 10, 10, 0.94));
 }
 
 .steps {
@@ -1324,7 +1275,7 @@ video {
 .command code {
   min-width: 0;
   overflow-wrap: anywhere;
-  color: var(--ice);
+  color: var(--led);
   font-size: 0.8125rem;
 }
 
@@ -1405,6 +1356,7 @@ video {
   width: 100%;
   height: auto;
   border-radius: 6px;
+  filter: url("#terminal-ink");
 }
 
 /* ---------- Demo ---------- */
@@ -1436,6 +1388,7 @@ video {
   aspect-ratio: 16 / 9;
   background: var(--well);
   object-fit: contain;
+  filter: url("#terminal-ink");
 }
 
 .demo-player video:focus-visible {
@@ -1543,7 +1496,7 @@ details[open] > summary::after {
   position: absolute;
   inset: 25% 0 0;
   z-index: -1;
-  background: linear-gradient(180deg, rgba(7, 8, 10, 0), rgba(7, 8, 10, 0.9) 60%);
+  background: linear-gradient(180deg, rgba(5, 5, 5, 0), rgba(5, 5, 5, 0.9) 60%);
   pointer-events: none;
 }
 
@@ -1622,7 +1575,7 @@ details[open] > summary::after {
     gap: 8px;
   }
   .feature-section::after {
-    background: linear-gradient(0deg, rgba(7, 8, 10, 0.95) 30%, rgba(7, 8, 10, 0.55) 70%, rgba(7, 8, 10, 0.2));
+    background: linear-gradient(0deg, rgba(5, 5, 5, 0.95) 30%, rgba(5, 5, 5, 0.55) 70%, rgba(5, 5, 5, 0.2));
   }
 }
 
@@ -1644,7 +1597,7 @@ details[open] > summary::after {
     padding: 11px;
     border: 1px solid var(--line-3);
     border-radius: 9px;
-    background: rgba(7, 8, 10, 0.7);
+    background: rgba(5, 5, 5, 0.7);
   }
 
   .menu-toggle span {
@@ -1695,7 +1648,7 @@ details[open] > summary::after {
     line-height: 1.15;
   }
 
-  /* On phones the floor gets its own band at the top; the words follow below it. */
+  /* On phones the board gets its own band at the top; the words follow below it. */
   .hero {
     grid-template-rows: minmax(44svh, 1fr) auto auto;
     min-height: 0;
@@ -1703,7 +1656,7 @@ details[open] > summary::after {
 
   .hero::before {
     inset: 40svh 0 0;
-    background: linear-gradient(180deg, rgba(7, 8, 10, 0), rgba(7, 8, 10, 0.92) 12svh);
+    background: linear-gradient(180deg, rgba(5, 5, 5, 0), rgba(5, 5, 5, 0.92) 12svh);
   }
 
   .hero-stage {
