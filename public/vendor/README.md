@@ -4,7 +4,7 @@ Served as static ES modules, so the site needs no CDN and no build step.
 
 | File | Source | License |
 | --- | --- | --- |
-| `anime.esm.min.js` | `animejs@4.5.0`, `dist/bundles/anime.esm.min.js`, unmodified | MIT (`anime-LICENSE.md`) |
+| `anime.esm.min.js` | `animejs@4.5.0`, `dist/bundles/anime.esm.min.js`, unmodified | MIT (`anime-LICENSE.txt`) |
 | `three.min.js` | `three@0.187.0`, tree-shaken to the classes `js/scene.js` uses | MIT (`three-LICENSE.txt`) |
 
 three.js r187 no longer ships minified builds, so `three.min.js` is built with esbuild from this entry file:
